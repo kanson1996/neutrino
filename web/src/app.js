@@ -979,6 +979,9 @@ document.addEventListener("click", (e) => {
   if (!el) return;
   const fn = ACTIONS[el.dataset.action];
   if (!fn) return;
+  // Clicks inside a sheet bubble up to the backdrop's closeSheet action. Let them
+  // through so controls like the submit button keep their default behavior.
+  if (el.classList.contains("sheet-backdrop") && e.target !== el) return;
   e.preventDefault();
   fn(el, e);
 });
