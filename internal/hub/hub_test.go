@@ -88,6 +88,9 @@ func TestAuthAndStatic(t *testing.T) {
 		if p == "/manifest.webmanifest" && !strings.Contains(resp.Header.Get("Content-Type"), "manifest+json") {
 			t.Fatalf("manifest content type = %q", resp.Header.Get("Content-Type"))
 		}
+		if strings.HasPrefix(p, "/app.") && resp.Header.Get("Cache-Control") != "no-cache" {
+			t.Fatalf("%s cache-control = %q", p, resp.Header.Get("Cache-Control"))
+		}
 	}
 }
 

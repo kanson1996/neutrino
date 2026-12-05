@@ -340,7 +340,9 @@ func (s *Server) staticHandler() http.Handler {
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("Service-Worker-Allowed", "/")
 		} else if strings.HasPrefix(r.URL.Path, "/app.") {
-			w.Header().Set("Cache-Control", "public, max-age=3600")
+			// The bundle URL is versioned per build (?v=hash); never let a
+			// stale copy of app.js survive a hub upgrade.
+			w.Header().Set("Cache-Control", "no-cache")
 		}
 		fileServer.ServeHTTP(w, r)
 	})
