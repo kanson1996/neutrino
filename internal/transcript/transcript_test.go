@@ -120,6 +120,66 @@ func TestFindByIDMatchesOrphanedTranscript(t *testing.T) {
 	}
 }
 
+// TestFindByIDPrefersTranscriptWithConversation covers the state Claude leaves
+// behind on shutdown: a tiny metadata-only <id>.jsonl next to the orphaned
+// transcript that actually holds the conversation. Picking the stub makes the
+// history and --resume look empty.
+func TestFindByIDPrefersTranscriptWithConversation(t *testing.T) {
+	root := t.TempDir()
+	id := "sess-mixed"
+	dir := filepath.Join(root, "projects", "-work-demo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonical := filepath.Join(dir, id+".jsonl")
+	orphaned := filepath.Join(dir, id+".orphaned-1796021322670-a0df527c.jsonl")
+	stub := `{"type":"last-prompt","lastPrompt":"旧问题","sessionId":"` + id + `"}` + "\n"
+	conversation := `{"type":"user","sessionId":"` + id + `","cwd":"/work/demo","timestamp":"2026-12-05T10:00:00Z","uuid":"u1","message":{"role":"user","content":"真正的问题"}}` + "\n"
+
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Metadata stub on the canonical name, conversation in the orphaned file.
+	write(canonical, stub)
+	write(orphaned, conversation)
+	path, err := FindByID(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != orphaned {
+		t.Fatalf("FindByID = %q, want orphaned conversation file", filepath.Base(path))
+	}
+	metas, err := ScanSessions(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(metas) != 1 || metas[0].ID != id || metas[0].Path != orphaned {
+		t.Fatalf("ScanSessions should keep only the conversation file, got %+v", metas)
+	}
+
+	// Canonical conversation with a stale orphaned stub: canonical wins.
+	write(canonical, conversation)
+	write(orphaned, stub)
+	path, err = FindByID(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != canonical {
+		t.Fatalf("FindByID = %q, want canonical conversation file", filepath.Base(path))
+	}
+	metas, err = ScanSessions(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(metas) != 1 || metas[0].ID != id || metas[0].Path != canonical {
+		t.Fatalf("ScanSessions should keep only the canonical file, got %+v", metas)
+	}
+}
+
 func TestParseUnicodeAndToolResultString(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "projects", "x")

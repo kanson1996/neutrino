@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -70,39 +71,116 @@ func FindByID(root, id string) (string, error) {
 	if !safeID(id) {
 		return "", fmt.Errorf("invalid session id")
 	}
-	// Claude Code normally stores <id>.jsonl, but orphaned sessions are
-	// renamed to <id>.orphaned-<timestamp>-<hash>.jsonl. Both belong to the
-	// same conversation id and must be found, otherwise the session shows up
-	// in the list while its messages and resume path can never load it.
+	// Claude Code normally stores <id>.jsonl, but it also leaves
+	// <id>.orphaned-<timestamp>-<hash>.jsonl files. Worse, when a session
+	// shuts down it can write a tiny metadata-only <id>.jsonl (last-prompt,
+	// custom-title, agent-name) next to an orphaned file that holds the real
+	// conversation. Every candidate must be inspected, not just the first name
+	// that matches.
+	seen := map[string]bool{}
+	var paths []string
+	add := func(p string) {
+		if !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
 	for _, pattern := range []string{id + ".jsonl", id + ".*.jsonl"} {
 		matches, _ := filepath.Glob(filepath.Join(ProjectsDir(root), "*", pattern))
-		if len(matches) > 0 {
-			return matches[0], nil
+		for _, m := range matches {
+			add(m)
 		}
 	}
-	var found string
-	err := filepath.WalkDir(ProjectsDir(root), func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	if len(paths) == 0 {
+		err := filepath.WalkDir(ProjectsDir(root), func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			name := d.Name()
+			if name == id+".jsonl" || (strings.HasPrefix(name, id+".") && strings.HasSuffix(name, ".jsonl")) {
+				add(path)
+			}
 			return nil
+		})
+		if err != nil {
+			return "", err
 		}
-		name := d.Name()
-		if name == id+".jsonl" || (strings.HasPrefix(name, id+".") && strings.HasSuffix(name, ".jsonl")) {
-			found = path
-			return filepath.SkipAll
-		}
-		return nil
-	})
-	if err != nil {
-		return "", err
 	}
-	if found == "" {
+	if len(paths) == 0 {
 		return "", fmt.Errorf("transcript for session %s not found", id)
 	}
-	return found, nil
+	return pickTranscript(paths, id), nil
+}
+
+// HasConversation reports whether a transcript holds at least one message
+// record. Claude also writes small metadata-only files (last-prompt,
+// custom-title, agent-name) under the canonical <id>.jsonl name; those share
+// the session id but have no conversation and must not shadow the real file.
+func HasConversation(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var r record
+		if json.Unmarshal(line, &r) != nil {
+			continue
+		}
+		if r.Message != nil && (r.Message.Role == "user" || r.Message.Role == "assistant") {
+			return true
+		}
+	}
+	return false
+}
+
+// pickTranscript chooses the file that actually holds the conversation.
+// Content-bearing files win over metadata-only stubs; among those the newest
+// one wins (Claude appends to the canonical file when it resumes).
+func pickTranscript(paths []string, id string) string {
+	isCanonical := func(p string) bool { return filepath.Base(p) == id+".jsonl" }
+	var withContent []string
+	for _, p := range paths {
+		if HasConversation(p) {
+			withContent = append(withContent, p)
+		}
+	}
+	if len(withContent) == 0 {
+		for _, p := range paths {
+			if isCanonical(p) {
+				return p
+			}
+		}
+		return paths[0]
+	}
+	best := withContent[0]
+	bestTime := statMillis(best)
+	for _, p := range withContent[1:] {
+		t := statMillis(p)
+		if t > bestTime || (t == bestTime && isCanonical(p) && !isCanonical(best)) {
+			best, bestTime = p, t
+		}
+	}
+	return best
+}
+
+func statMillis(path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		return -1
+	}
+	return st.ModTime().UnixMilli()
 }
 
 func ScanSessions(root string) ([]SessionMeta, error) {
 	var out []SessionMeta
+	index := map[string]int{}
 	err := filepath.WalkDir(ProjectsDir(root), func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
@@ -111,6 +189,11 @@ func ScanSessions(root string) ([]SessionMeta, error) {
 		if err != nil || meta.ID == "" {
 			return nil
 		}
+		if i, ok := index[meta.ID]; ok {
+			out[i] = preferMeta(out[i], meta)
+			return nil
+		}
+		index[meta.ID] = len(out)
 		out = append(out, meta)
 		return nil
 	})
@@ -122,6 +205,22 @@ func ScanSessions(root string) ([]SessionMeta, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].LastActive > out[j].LastActive })
 	return out, nil
+}
+
+// preferMeta keeps the listing free of duplicate cards when Claude left both a
+// canonical metadata stub and an orphaned transcript for the same session id.
+func preferMeta(a, b SessionMeta) SessionMeta {
+	aHas, bHas := HasConversation(a.Path), HasConversation(b.Path)
+	if aHas != bHas {
+		if aHas {
+			return a
+		}
+		return b
+	}
+	if b.LastActive > a.LastActive {
+		return b
+	}
+	return a
 }
 
 // ParseMetaFile reads only the head and tail of a transcript. Session lists

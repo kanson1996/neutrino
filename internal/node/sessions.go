@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -297,11 +298,26 @@ func (m *Manager) Resume(id string) (protocol.SessionInfo, error) {
 	}
 	// Claude cannot --resume an <id>.orphaned-*.jsonl file, but that is just
 	// the transcript of an ended session under another name. Put it back under
-	// the canonical name so "继续" really continues the conversation.
+	// the canonical name so "继续" really continues the conversation. A small
+	// metadata-only <id>.jsonl (last-prompt/custom-title) may sit in its place
+	// after Claude shut down; keep it as a backup and restore the real file.
 	canonical := filepath.Join(filepath.Dir(path), id+".jsonl")
 	if path != canonical {
 		if _, statErr := os.Stat(canonical); statErr == nil {
-			path = canonical
+			if transcript.HasConversation(canonical) {
+				path = canonical
+			} else {
+				backup := filepath.Join(filepath.Dir(canonical),
+					id+".meta-"+strconv.FormatInt(time.Now().UnixMilli(), 10)+".bak")
+				if err := os.Rename(canonical, backup); err != nil {
+					return protocol.SessionInfo{}, fmt.Errorf("无法恢复会话记录 %s: %w", filepath.Base(path), err)
+				}
+				if err := os.Rename(path, canonical); err != nil {
+					_ = os.Rename(backup, canonical)
+					return protocol.SessionInfo{}, fmt.Errorf("无法恢复会话记录 %s: %w", filepath.Base(path), err)
+				}
+				path = canonical
+			}
 		} else if err := os.Rename(path, canonical); err != nil {
 			return protocol.SessionInfo{}, fmt.Errorf("无法恢复会话记录 %s: %w", filepath.Base(path), err)
 		} else {

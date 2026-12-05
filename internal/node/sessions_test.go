@@ -435,6 +435,98 @@ func TestResumeRestoresOrphanedTranscript(t *testing.T) {
 	}
 }
 
+// TestResumeRestoresOrphanedTranscriptOverMetadataStub covers the state found
+// in the wild: Claude's shutdown leaves a tiny metadata-only <id>.jsonl behind
+// while the real conversation sits in <id>.orphaned-*.jsonl. Resume must back
+// up the stub, restore the conversation, and continue from it.
+func TestResumeRestoresOrphanedTranscriptOverMetadataStub(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	base := t.TempDir()
+	sock, err := os.MkdirTemp("/tmp", "neu-tmux-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sock) })
+	t.Setenv("TMUX_TMPDIR", sock)
+	claudeDir := filepath.Join(base, "claude")
+	project := filepath.Join(base, "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "44444444-4444-4444-8444-444444444444"
+	canonical := writeFakeTranscript(t, claudeDir, id, project, "被 stub 遮蔽的历史")
+	orphaned := filepath.Join(filepath.Dir(canonical), id+".orphaned-1796021322670-a0df527c.jsonl")
+	if err := os.Rename(canonical, orphaned); err != nil {
+		t.Fatal(err)
+	}
+	stub := fmt.Sprintf(`{"type":"last-prompt","lastPrompt":"标题","sessionId":%q}`+"\n", id)
+	if err := os.WriteFile(canonical, []byte(stub), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(base, "fake-claude")
+	body := "#!/bin/sh\necho '⏵⏵ auto mode on (shift+tab to cycle)'\nwhile IFS= read -r line; do :; done\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.NodeConfig{
+		HubURL: "http://unused", NodeID: "test-node", Name: "test",
+		DataDir: filepath.Join(base, "data"), ClaudeBin: script, ClaudeDir: claudeDir,
+		TmuxBin: "tmux", HookListen: "127.0.0.1:0", AllowedRoots: []string{base},
+	}
+	m, err := NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = exec.Command("tmux", "kill-server").Run() }()
+
+	list, err := m.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, s := range list {
+		if s.ID == id {
+			seen++
+			if !s.Resumable {
+				t.Fatalf("mixed transcript session is not resumable: %+v", s)
+			}
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("mixed transcript session listed %d times, want 1: %+v", seen, list)
+	}
+
+	if _, err := m.Resume(id); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(canonical)
+	if err != nil {
+		t.Fatalf("canonical transcript missing after resume: %v", err)
+	}
+	if !strings.Contains(string(data), "被 stub 遮蔽的历史") {
+		t.Fatalf("canonical transcript does not hold the conversation: %q", data)
+	}
+	if _, err := os.Stat(orphaned); !os.IsNotExist(err) {
+		t.Fatalf("orphaned file still exists after resume: %v", err)
+	}
+	backups, _ := filepath.Glob(filepath.Join(filepath.Dir(canonical), id+".meta-*.bak"))
+	if len(backups) != 1 {
+		t.Fatalf("metadata stub was not backed up: %v", backups)
+	}
+	msgs, err := m.Messages(id, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 || !strings.Contains(msgs[0].Blocks[0].Text, "被 stub 遮蔽的历史") {
+		t.Fatalf("history was not loaded: %+v", msgs)
+	}
+	if err := m.Stop(id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestResumeReportsEarlyExit(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not installed")
