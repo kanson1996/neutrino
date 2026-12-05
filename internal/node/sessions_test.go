@@ -2,9 +2,11 @@ package node
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -150,4 +152,97 @@ func TestParseOptions(t *testing.T) {
 	if len(parseOptions("no options here")) != 0 {
 		t.Fatal("unexpected options")
 	}
+}
+
+func TestStartupDialogDetection(t *testing.T) {
+	dialog := "❯ No, exit\n  Yes, I trust this folder\nEnter to confirm · Esc to cancel\n"
+	if !startupDialogVisible(dialog) {
+		t.Fatal("trust dialog was not detected")
+	}
+	ready := "❯ Try \"fix typecheck errors\"\n⏵⏵ auto mode on (shift+tab to cycle)\n"
+	if startupDialogVisible(ready) {
+		t.Fatal("ready screen was mistaken for a dialog")
+	}
+	if !claudeInputReady(ready) {
+		t.Fatal("ready screen was not recognized")
+	}
+}
+
+// TestCreateDoesNotTypeIntoTrustDialog reproduces the folder-trust prompt:
+// sending the initial prompt at startup used to press Enter on the default
+// "No, exit" option and kill the session.
+func TestCreateDoesNotTypeIntoTrustDialog(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	base := t.TempDir()
+	sock, err := os.MkdirTemp("/tmp", "neu-tmux-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sock) })
+	t.Setenv("TMUX_TMPDIR", sock)
+	project := filepath.Join(base, "project")
+	_ = os.MkdirAll(project, 0o755)
+	logPath := filepath.Join(base, "input.log")
+	script := filepath.Join(base, "fake-claude")
+	body := fmt.Sprintf(`#!/bin/sh
+uuid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id|--resume) uuid="$2"; shift 2 ;;
+    -n|--name|--model|--permission-mode) shift 2 ;;
+    *) shift ;;
+  esac
+done
+echo "Yes, I trust this folder"
+echo "Enter to confirm · Esc to cancel"
+while IFS= read -r line; do
+  echo "$line" >> %q
+  if [ "$line" = "trust now" ]; then
+    i=0
+    while [ $i -lt 120 ]; do echo; i=$((i+1)); done
+    echo 'Try "fix typecheck errors"'
+  fi
+done
+`, logPath)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.NodeConfig{
+		HubURL: "http://unused", NodeID: "test-node", Name: "test",
+		DataDir: filepath.Join(base, "data"), ClaudeBin: script, ClaudeDir: filepath.Join(base, "claude"),
+		TmuxBin: "tmux", HookListen: "127.0.0.1:0", AllowedRoots: []string{base},
+	}
+	m, err := NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = exec.Command("tmux", "kill-server").Run() }()
+
+	info, err := m.Create(protocol.CreateSessionParams{Cwd: project, Title: "trust", Prompt: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if b, err := os.ReadFile(logPath); err == nil && strings.Contains(string(b), "hello") {
+		t.Fatalf("initial prompt was typed into the trust dialog: %q", b)
+	}
+	cur, _ := m.SessionInfo(info.ID)
+	if cur.Status != protocol.StatusWaiting {
+		t.Fatalf("status = %q, want waiting", cur.Status)
+	}
+
+	if err := m.Input(info.ID, protocol.InputParams{Text: "trust now"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(logPath); err == nil && strings.Contains(string(b), "hello") {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	b, _ := os.ReadFile(logPath)
+	t.Fatalf("prompt was not sent after the dialog cleared; input log: %q", b)
 }

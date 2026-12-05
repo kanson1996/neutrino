@@ -215,11 +215,63 @@ func (m *Manager) Create(p protocol.CreateSessionParams) (protocol.SessionInfo, 
 	}
 	if strings.TrimSpace(p.Prompt) != "" {
 		go func() {
-			time.Sleep(700 * time.Millisecond)
+			if !m.waitPromptReady(id, 5*time.Minute) {
+				return
+			}
 			_ = m.Input(id, protocol.InputParams{Text: p.Prompt})
 		}()
 	}
 	return m.infoFromState(st), nil
+}
+
+// waitPromptReady waits until Claude's TUI can accept the initial prompt.
+// Startup dialogs (notably the folder-trust prompt) must never receive it:
+// typing there plus Enter confirms the highlighted default ("No, exit"), which
+// kills the session before it starts. While a dialog is showing, the session is
+// marked waiting so the UI asks the user to handle it in the terminal.
+func (m *Manager) waitPromptReady(id string, timeout time.Duration) bool {
+	st, ok := m.state.get(id)
+	if !ok {
+		return false
+	}
+	start := time.Now()
+	deadline := start.Add(timeout)
+	waiting := false
+	for time.Now().Before(deadline) {
+		if !m.tmux.HasSession(st.Tmux) {
+			return false
+		}
+		text, err := m.tmux.Capture(st.Tmux, false, 60)
+		if err == nil {
+			switch {
+			case startupDialogVisible(text):
+				if !waiting {
+					m.setStatus(id, protocol.StatusWaiting)
+					waiting = true
+				}
+			case claudeInputReady(text):
+				if waiting {
+					m.setStatus(id, protocol.StatusRunning)
+				}
+				return true
+			case !waiting && time.Since(start) > 2*time.Second:
+				// No recognizable dialog or prompt (e.g. a test double): send anyway.
+				return true
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return false
+}
+
+func startupDialogVisible(pane string) bool {
+	low := strings.ToLower(pane)
+	return strings.Contains(low, "trust this folder") ||
+		(strings.Contains(low, "enter to confirm") && strings.Contains(low, "esc to cancel"))
+}
+
+func claudeInputReady(pane string) bool {
+	return strings.Contains(pane, `Try "`)
 }
 
 func (m *Manager) Resume(id string) (protocol.SessionInfo, error) {
