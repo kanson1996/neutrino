@@ -163,8 +163,12 @@ func TestStartupDialogDetection(t *testing.T) {
 	if startupDialogVisible(ready) {
 		t.Fatal("ready screen was mistaken for a dialog")
 	}
-	if !claudeInputReady(ready) {
+	if !claudeReady(ready) {
 		t.Fatal("ready screen was not recognized")
+	}
+	resumed := "❯ \n⏵⏵ auto mode on (shift+tab to cycle)\n"
+	if !claudeReady(resumed) {
+		t.Fatal("resumed TUI was not recognized as ready")
 	}
 }
 
@@ -245,4 +249,231 @@ done
 	}
 	b, _ := os.ReadFile(logPath)
 	t.Fatalf("prompt was not sent after the dialog cleared; input log: %q", b)
+}
+
+// writeFakeTranscript creates the .jsonl file Claude would have written for a
+// session, so resume has something to load.
+func writeFakeTranscript(t *testing.T, claudeDir, id, cwd, text string) string {
+	t.Helper()
+	dir := filepath.Join(claudeDir, "projects", "fake-project")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"type":"user","sessionId":%q,"cwd":%q,"timestamp":"2026-12-05T10:00:00Z","uuid":"u1","message":{"role":"user","content":%q}}
+{"type":"assistant","sessionId":%q,"cwd":%q,"timestamp":"2026-12-05T10:00:01Z","uuid":"a1","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"收到"}]}}
+`, id, cwd, text, id, cwd)
+	path := filepath.Join(dir, id+".jsonl")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestResumeWithoutTranscript(t *testing.T) {
+	base := t.TempDir()
+	m, err := NewManager(&config.NodeConfig{
+		DataDir: filepath.Join(base, "data"), ClaudeDir: filepath.Join(base, "claude"),
+		ClaudeBin: "/bin/false", TmuxBin: "tmux", AllowedRoots: []string{base},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Resume("00000000-0000-4000-8000-000000000000")
+	if err == nil || !strings.Contains(err.Error(), "没有对话记录") {
+		t.Fatalf("expected a missing-transcript error, got %v", err)
+	}
+}
+
+func TestResumeStartsWithFakeClaude(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	base := t.TempDir()
+	sock, err := os.MkdirTemp("/tmp", "neu-tmux-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sock) })
+	t.Setenv("TMUX_TMPDIR", sock)
+	claudeDir := filepath.Join(base, "claude")
+	project := filepath.Join(base, "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "11111111-1111-4111-8111-111111111111"
+	writeFakeTranscript(t, claudeDir, id, project, "历史消息")
+	logPath := filepath.Join(base, "input.log")
+	script := filepath.Join(base, "fake-claude")
+	body := fmt.Sprintf(`#!/bin/sh
+echo '⏵⏵ auto mode on (shift+tab to cycle)'
+while IFS= read -r line; do
+  echo "$line" >> %q
+done
+`, logPath)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.NodeConfig{
+		HubURL: "http://unused", NodeID: "test-node", Name: "test",
+		DataDir: filepath.Join(base, "data"), ClaudeBin: script, ClaudeDir: claudeDir,
+		TmuxBin: "tmux", HookListen: "127.0.0.1:0", AllowedRoots: []string{base},
+	}
+	m, err := NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = exec.Command("tmux", "kill-server").Run() }()
+
+	info, err := m.Resume(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Live || !info.Resumable {
+		t.Fatalf("resume result = %+v", info)
+	}
+	msgs, err := m.Messages(id, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 || !strings.Contains(msgs[0].Blocks[0].Text, "历史消息") {
+		t.Fatalf("history was not loaded: %+v", msgs)
+	}
+	if err := m.Input(id, protocol.InputParams{Text: "next"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(logPath); err == nil && strings.Contains(string(b), "next") {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if b, _ := os.ReadFile(logPath); !strings.Contains(string(b), "next") {
+		t.Fatalf("input did not reach the resumed session: %q", b)
+	}
+	if err := m.Stop(id); err != nil {
+		t.Fatal(err)
+	}
+	list, err := m.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, s := range list {
+		if s.ID == id && s.Resumable && !s.Live {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("stopped session should still be resumable: %+v", list)
+	}
+}
+
+// TestResumeRestoresOrphanedTranscript covers sessions whose transcript Claude
+// renamed to <id>.orphaned-<epoch>-<hash>.jsonl. Claude's --resume only looks
+// for <id>.jsonl, so Resume must put the file back under the canonical name.
+func TestResumeRestoresOrphanedTranscript(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	base := t.TempDir()
+	sock, err := os.MkdirTemp("/tmp", "neu-tmux-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sock) })
+	t.Setenv("TMUX_TMPDIR", sock)
+	claudeDir := filepath.Join(base, "claude")
+	project := filepath.Join(base, "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "33333333-3333-4333-8333-333333333333"
+	canonical := writeFakeTranscript(t, claudeDir, id, project, "旧会话历史")
+	orphaned := filepath.Join(filepath.Dir(canonical), id+".orphaned-1796021322670-a0df527c.jsonl")
+	if err := os.Rename(canonical, orphaned); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(base, "fake-claude")
+	body := "#!/bin/sh\necho '⏵⏵ auto mode on (shift+tab to cycle)'\nwhile IFS= read -r line; do :; done\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.NodeConfig{
+		HubURL: "http://unused", NodeID: "test-node", Name: "test",
+		DataDir: filepath.Join(base, "data"), ClaudeBin: script, ClaudeDir: claudeDir,
+		TmuxBin: "tmux", HookListen: "127.0.0.1:0", AllowedRoots: []string{base},
+	}
+	m, err := NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = exec.Command("tmux", "kill-server").Run() }()
+
+	info, err := m.Resume(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Live {
+		t.Fatalf("resume result = %+v", info)
+	}
+	if _, err := os.Stat(canonical); err != nil {
+		t.Fatalf("orphaned transcript was not restored to %s: %v", filepath.Base(canonical), err)
+	}
+	if _, err := os.Stat(orphaned); !os.IsNotExist(err) {
+		t.Fatalf("orphaned file still exists after resume: %v", err)
+	}
+	msgs, err := m.Messages(id, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 || !strings.Contains(msgs[0].Blocks[0].Text, "旧会话历史") {
+		t.Fatalf("history was not loaded: %+v", msgs)
+	}
+	if err := m.Stop(id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResumeReportsEarlyExit(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	base := t.TempDir()
+	sock, err := os.MkdirTemp("/tmp", "neu-tmux-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sock) })
+	t.Setenv("TMUX_TMPDIR", sock)
+	claudeDir := filepath.Join(base, "claude")
+	project := filepath.Join(base, "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "22222222-2222-4222-8222-222222222222"
+	writeFakeTranscript(t, claudeDir, id, project, "历史消息")
+	script := filepath.Join(base, "fake-claude")
+	body := "#!/bin/sh\necho 'No conversation found with session ID'\nexit 1\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.NodeConfig{
+		HubURL: "http://unused", NodeID: "test-node", Name: "test",
+		DataDir: filepath.Join(base, "data"), ClaudeBin: script, ClaudeDir: claudeDir,
+		TmuxBin: "tmux", HookListen: "127.0.0.1:0", AllowedRoots: []string{base},
+	}
+	m, err := NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = exec.Command("tmux", "kill-server").Run() }()
+
+	_, err = m.Resume(id)
+	if err == nil || !strings.Contains(err.Error(), "立即退出") {
+		t.Fatalf("expected an early-exit error, got %v", err)
+	}
+	if m.tmux.HasSession(tmuxName(id)) {
+		t.Fatal("failed resume left a tmux session behind")
+	}
 }

@@ -398,8 +398,11 @@ function renderBlocks(blocks) {
   }).join("");
 }
 
-function renderMessagesHTML(messages) {
+function renderMessagesHTML(messages, info) {
   if (!messages?.length) {
+    if (info && !info.live && !info.attachable && info.resumable === false) {
+      return `<div class="empty">没有找到这个会话的对话记录（transcript）。它可能启动时就退出了，无法继续。</div>`;
+    }
     return `<div class="empty">还没有消息。会话可能刚刚启动，或还在等待 Claude 的第一次回复。</div>`;
   }
   return messages.map((m) => {
@@ -431,7 +434,9 @@ function approvalHTML(pane, status, info) {
 
 function sessionHeaderHTML(info) {
   const live = info.live || info.attachable;
-  const canResume = !live && !["running", "waiting", "offline"].includes(info.status);
+  // A session with no transcript cannot be resumed: Claude has nothing to load.
+  const canResume = !live && info.resumable !== false && !["running", "waiting", "offline"].includes(info.status);
+  const noTranscript = info.resumable === false;
   return `<div class="session-header" id="session-header">
     <div class="session-header-main">
       <h1>${esc(info.title || "会话")}</h1>
@@ -442,7 +447,7 @@ function sessionHeaderHTML(info) {
       </div>
     </div>
     <div class="session-actions">
-      ${live ? `<button class="btn small" data-action="terminal">${icons.terminal} 终端</button>` : (canResume ? `<button class="btn small" data-action="resume">继续</button>` : `<span class="chip">只读</span>`)}
+      ${live ? `<button class="btn small" data-action="terminal">${icons.terminal} 终端</button>` : (canResume ? `<button class="btn small" data-action="resume">继续</button>` : `<span class="chip">${noTranscript ? "无对话记录" : "只读"}</span>`)}
       ${live ? `<button class="btn small danger" data-action="stop">停止</button>` : ""}
     </div>
   </div>`;
@@ -452,9 +457,12 @@ function composerHTML(info) {
   const live = info.live || info.attachable;
   const waiting = info.status === "waiting";
   const disabled = !live || waiting;
+  const placeholder = live
+    ? (waiting ? "等待确认中，请先处理上方选项" : "输入消息…")
+    : (info.resumable === false ? "此会话没有对话记录，无法继续" : "会话已结束，点「继续」恢复");
   return `<div class="composer-wrap">
     <form class="composer" data-form="composer">
-      <textarea id="composer-input" rows="1" placeholder="${live ? (waiting ? "等待确认中，请先处理上方选项" : "输入消息…") : "会话已结束，点「继续」恢复"}" ${disabled ? "disabled" : ""}></textarea>
+      <textarea id="composer-input" rows="1" placeholder="${placeholder}" ${disabled ? "disabled" : ""}></textarea>
       <button class="send-btn" type="submit" ${disabled ? "disabled" : ""}>↑</button>
     </form>
     <div class="composer-note ${waiting ? "" : "offline"}" id="composer-note">${waiting ? "等待你确认：使用上方按钮或打开终端，Claude 不会自动选择。" : (live ? "Enter 发送 · Shift+Enter 换行" : "会话未运行")}</div>
@@ -495,7 +503,7 @@ async function renderSession(nodeId, id) {
         <div class="terminal-hint">完整 tmux 终端；Esc / 方向键 / 数字键都可以用。</div>
       </div>
       ${messagesError ? `<div class="error-box" style="margin-top:12px">消息读取失败：${esc(messagesError)}（节点可能离线，可稍后刷新或直接 SSH）</div>` : ""}
-      <div class="messages" id="messages">${renderMessagesHTML(messages)}</div>
+      <div class="messages" id="messages">${renderMessagesHTML(messages, info)}</div>
       ${composerHTML(info)}
     </div>`);
   const box = document.getElementById("messages");
@@ -540,7 +548,7 @@ async function refreshSession() {
       const box = document.getElementById("messages");
       if (box) {
         const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
-        box.innerHTML = renderMessagesHTML(messages);
+        box.innerHTML = renderMessagesHTML(messages, current.info);
         if (nearBottom) box.scrollTop = box.scrollHeight;
       }
     }
@@ -580,7 +588,9 @@ function updateComposerState() {
   const waiting = S.session.info.status === "waiting";
   if (input) {
     input.disabled = !live || waiting;
-    input.placeholder = live ? (waiting ? "等待确认中，请先处理上方选项" : "输入消息…") : "会话已结束，点「继续」恢复";
+    input.placeholder = live
+      ? (waiting ? "等待确认中，请先处理上方选项" : "输入消息…")
+      : (S.session.info.resumable === false ? "此会话没有对话记录，无法继续" : "会话已结束，点「继续」恢复");
   }
   if (send) send.disabled = !live || waiting;
   if (note) {

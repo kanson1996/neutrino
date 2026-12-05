@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -98,7 +99,7 @@ func (m *Manager) List() ([]protocol.SessionInfo, error) {
 		info := protocol.SessionInfo{
 			ID: meta.ID, Cwd: meta.Cwd, Title: meta.Title,
 			Source: protocol.SourceNative, Status: protocol.StatusEnded,
-			LastActive: meta.LastActive,
+			LastActive: meta.LastActive, Resumable: true,
 		}
 		if st, ok := stateByID[meta.ID]; ok {
 			info.Source = protocol.SourceNeutrino
@@ -249,7 +250,7 @@ func (m *Manager) waitPromptReady(id string, timeout time.Duration) bool {
 					m.setStatus(id, protocol.StatusWaiting)
 					waiting = true
 				}
-			case claudeInputReady(text):
+			case claudeReady(text):
 				if waiting {
 					m.setStatus(id, protocol.StatusRunning)
 				}
@@ -274,19 +275,44 @@ func claudeInputReady(pane string) bool {
 	return strings.Contains(pane, `Try "`)
 }
 
+// claudeReady reports whether the TUI is at an interactive screen. A new
+// session shows the "Try ..." placeholder; a resumed one shows the restored
+// conversation with the shortcut footer instead.
+func claudeReady(pane string) bool {
+	return claudeInputReady(pane) ||
+		strings.Contains(pane, "shift+tab to cycle") ||
+		strings.Contains(pane, "? for shortcuts")
+}
+
 func (m *Manager) Resume(id string) (protocol.SessionInfo, error) {
 	if st, ok := m.state.get(id); ok && m.tmux.HasSession(st.Tmux) {
 		return m.infoFromState(st), nil
+	}
+	// Claude cannot resume a conversation that was never written to disk. Do
+	// this check before creating a tmux session so the UI gets a clear error
+	// instead of a session that dies a second later.
+	path, err := transcript.FindByID(m.cfg.ClaudeDir, id)
+	if err != nil {
+		return protocol.SessionInfo{}, fmt.Errorf("会话 %s 没有对话记录，无法继续（可能上次启动时就退出了）", id)
+	}
+	// Claude cannot --resume an <id>.orphaned-*.jsonl file, but that is just
+	// the transcript of an ended session under another name. Put it back under
+	// the canonical name so "继续" really continues the conversation.
+	canonical := filepath.Join(filepath.Dir(path), id+".jsonl")
+	if path != canonical {
+		if _, statErr := os.Stat(canonical); statErr == nil {
+			path = canonical
+		} else if err := os.Rename(path, canonical); err != nil {
+			return protocol.SessionInfo{}, fmt.Errorf("无法恢复会话记录 %s: %w", filepath.Base(path), err)
+		} else {
+			path = canonical
+		}
 	}
 	var cwd, title string
 	if st, ok := m.state.get(id); ok {
 		cwd, title = st.Cwd, st.Title
 	}
 	if cwd == "" {
-		path, err := transcript.FindByID(m.cfg.ClaudeDir, id)
-		if err != nil {
-			return protocol.SessionInfo{}, err
-		}
 		sess, err := transcript.ParseFile(path)
 		if err != nil {
 			return protocol.SessionInfo{}, err
@@ -305,15 +331,83 @@ func (m *Manager) Resume(id string) (protocol.SessionInfo, error) {
 	if err := m.tmux.NewSession(name, cwd, command); err != nil {
 		return protocol.SessionInfo{}, err
 	}
-	if err := m.waitSession(name, 3*time.Second); err != nil {
-		return protocol.SessionInfo{}, err
-	}
 	now := protocol.NowMillis()
 	st := sessionState{ID: id, Tmux: name, Cwd: cwd, Title: title, CreatedAt: now, LastEventAt: now, LastStatus: protocol.StatusRunning}
 	if err := m.state.put(st); err != nil {
 		return protocol.SessionInfo{}, err
 	}
-	return m.infoFromState(st), nil
+	// tmux reports the session as created even when Claude immediately exits,
+	// so wait for the TUI before telling the user the resume worked.
+	if err := m.waitResumeStarted(id, name, 5*time.Second); err != nil {
+		if m.tmux.HasSession(name) {
+			_ = m.tmux.KillSession(name)
+		}
+		return protocol.SessionInfo{}, err
+	}
+	if cur, ok := m.state.get(id); ok {
+		st = cur
+	}
+	info := m.infoFromState(st)
+	info.Resumable = true
+	return info, nil
+}
+
+// waitResumeStarted distinguishes a working resumed session from one whose
+// Claude process exited during startup. While a startup dialog is visible the
+// session is marked waiting so the UI disables the composer and asks the user
+// to answer it in the terminal.
+func (m *Manager) waitResumeStarted(id, name string, timeout time.Duration) error {
+	start := time.Now()
+	deadline := start.Add(timeout)
+	for time.Now().Before(deadline) {
+		if !m.tmux.HasSession(name) {
+			return errors.New("Claude 启动后立即退出，无法恢复该会话")
+		}
+		text, err := m.tmux.Capture(name, false, 80)
+		if err == nil {
+			switch {
+			case startupDialogVisible(text):
+				m.setStatus(id, protocol.StatusWaiting)
+				go m.watchStartupDialog(id, name)
+				return nil
+			case claudeReady(text):
+				return nil
+			}
+		}
+		if time.Since(start) > 2500*time.Millisecond {
+			// Alive with a layout we don't recognize (fake claude in tests,
+			// older TUI, or a transient capture failure). Treat it as started.
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return errors.New("Claude 启动超时，请打开终端查看")
+}
+
+// watchStartupDialog flips the session back to running once the user has
+// answered a startup dialog (typically folder trust) in the terminal.
+func (m *Manager) watchStartupDialog(id, name string) {
+	deadline := time.Now().Add(10 * time.Minute)
+	clear := 0
+	for time.Now().Before(deadline) {
+		if !m.tmux.HasSession(name) {
+			return
+		}
+		text, err := m.tmux.Capture(name, false, 80)
+		if err == nil {
+			if claudeReady(text) {
+				m.setStatus(id, protocol.StatusRunning)
+				return
+			}
+			if startupDialogVisible(text) {
+				clear = 0
+			} else if clear++; clear >= 5 {
+				m.setStatus(id, protocol.StatusRunning)
+				return
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 }
 
 func (m *Manager) Messages(id string, limit int) ([]protocol.Message, error) {

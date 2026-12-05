@@ -58,6 +58,9 @@ type SessionInfo struct {
 	CreatedAt      int64  `json:"created_at,omitempty"`
 	Attachable     bool   `json:"attachable"`
 	Live           bool   `json:"live"`
+	// Resumable reports whether Claude has a transcript to resume. Sessions
+	// that died before Claude wrote anything cannot be resumed.
+	Resumable bool `json:"resumable"`
 }
 
 type Block struct {
