@@ -70,16 +70,23 @@ func FindByID(root, id string) (string, error) {
 	if !safeID(id) {
 		return "", fmt.Errorf("invalid session id")
 	}
-	matches, _ := filepath.Glob(filepath.Join(ProjectsDir(root), "*", id+".jsonl"))
-	if len(matches) > 0 {
-		return matches[0], nil
+	// Claude Code normally stores <id>.jsonl, but orphaned sessions are
+	// renamed to <id>.orphaned-<timestamp>-<hash>.jsonl. Both belong to the
+	// same conversation id and must be found, otherwise the session shows up
+	// in the list while its messages and resume path can never load it.
+	for _, pattern := range []string{id + ".jsonl", id + ".*.jsonl"} {
+		matches, _ := filepath.Glob(filepath.Join(ProjectsDir(root), "*", pattern))
+		if len(matches) > 0 {
+			return matches[0], nil
+		}
 	}
 	var found string
 	err := filepath.WalkDir(ProjectsDir(root), func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		if strings.TrimSuffix(d.Name(), ".jsonl") == id && strings.HasSuffix(d.Name(), ".jsonl") {
+		name := d.Name()
+		if name == id+".jsonl" || (strings.HasPrefix(name, id+".") && strings.HasSuffix(name, ".jsonl")) {
 			found = path
 			return filepath.SkipAll
 		}

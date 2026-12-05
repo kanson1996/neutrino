@@ -92,6 +92,34 @@ func TestScanAndFind(t *testing.T) {
 	}
 }
 
+func TestFindByIDMatchesOrphanedTranscript(t *testing.T) {
+	root := t.TempDir()
+	id := "sess-orphan"
+	dir := filepath.Join(root, "projects", "-work-demo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	name := id + ".orphaned-1796021322670-a0df527c.jsonl"
+	body := `{"type":"user","sessionId":"` + id + `","cwd":"/work/demo","timestamp":"2026-12-05T10:00:00Z","uuid":"u1","message":{"role":"user","content":"之前的问题"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path, err := FindByID(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(path) != name {
+		t.Fatalf("found %q, want %q", filepath.Base(path), name)
+	}
+	metas, err := ScanSessions(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(metas) != 1 || metas[0].ID != id {
+		t.Fatalf("unexpected metas: %+v", metas)
+	}
+}
+
 func TestParseUnicodeAndToolResultString(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "projects", "x")
