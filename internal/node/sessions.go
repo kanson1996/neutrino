@@ -1,0 +1,558 @@
+package node
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/creack/pty"
+
+	"neutrino/internal/config"
+	"neutrino/internal/protocol"
+	"neutrino/internal/tmux"
+	"neutrino/internal/transcript"
+)
+
+type Manager struct {
+	cfg     *config.NodeConfig
+	tmux    *tmux.Client
+	state   *stateStore
+	data    string
+	mu      sync.RWMutex
+	overlay map[string]string
+}
+
+type Terminal struct {
+	ptmx *os.File
+	cmd  *exec.Cmd
+	once sync.Once
+	done chan struct{}
+	send func([]byte) error
+}
+
+func (t *Terminal) Write(p []byte) error {
+	_, err := t.ptmx.Write(p)
+	return err
+}
+
+func (t *Terminal) Resize(cols, rows int) {
+	if cols > 0 && rows > 0 {
+		_ = pty.Setsize(t.ptmx, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
+	}
+}
+
+func (t *Terminal) Close() {
+	t.once.Do(func() {
+		_ = t.ptmx.Close()
+		if t.cmd.Process != nil {
+			_ = t.cmd.Process.Kill()
+		}
+		_ = t.cmd.Wait()
+		if t.done != nil {
+			close(t.done)
+		}
+	})
+}
+
+func (t *Terminal) Done() <-chan struct{} { return t.done }
+
+func NewManager(cfg *config.NodeConfig) (*Manager, error) {
+	data := cfg.DataDir
+	if data == "" {
+		data = config.DataDir()
+	}
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		return nil, err
+	}
+	st, err := openState(data + "/state.json")
+	if err != nil {
+		return nil, err
+	}
+	return &Manager{
+		cfg: cfg, tmux: tmux.New(cfg.TmuxBin), state: st, data: data,
+		overlay: map[string]string{},
+	}, nil
+}
+
+func (m *Manager) List() ([]protocol.SessionInfo, error) {
+	metas, err := transcript.ScanSessions(m.cfg.ClaudeDir)
+	if err != nil {
+		return nil, err
+	}
+	states := m.state.all()
+	stateByID := map[string]sessionState{}
+	for _, st := range states {
+		stateByID[st.ID] = st
+	}
+	seen := map[string]bool{}
+	out := make([]protocol.SessionInfo, 0, len(metas)+len(states))
+	for _, meta := range metas {
+		seen[meta.ID] = true
+		info := protocol.SessionInfo{
+			ID: meta.ID, Cwd: meta.Cwd, Title: meta.Title,
+			Source: protocol.SourceNative, Status: protocol.StatusEnded,
+			LastActive: meta.LastActive,
+		}
+		if st, ok := stateByID[meta.ID]; ok {
+			info.Source = protocol.SourceNeutrino
+			info.CreatedAt = st.CreatedAt
+			info.Model = st.Model
+			info.PermissionMode = st.PermissionMode
+			if st.Title != "" {
+				info.Title = st.Title
+			}
+			if st.Cwd != "" {
+				info.Cwd = st.Cwd
+			}
+			if st.LastEventAt > info.LastActive {
+				info.LastActive = st.LastEventAt
+			}
+			info.Live = m.tmux.HasSession(st.Tmux)
+			info.Attachable = info.Live
+			info.Status = m.liveStatus(st)
+		} else if s := m.getOverlay(meta.ID); s != "" {
+			info.Status = s
+		}
+		out = append(out, info)
+	}
+	for _, st := range states {
+		if seen[st.ID] {
+			continue
+		}
+		out = append(out, m.infoFromState(st))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].LastActive > out[j].LastActive })
+	return out, nil
+}
+
+func (m *Manager) LiveCount() int {
+	n := 0
+	for _, st := range m.state.all() {
+		if m.tmux.HasSession(st.Tmux) {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Manager) infoFromState(st sessionState) protocol.SessionInfo {
+	live := m.tmux.HasSession(st.Tmux)
+	last := st.LastEventAt
+	if st.CreatedAt > last {
+		last = st.CreatedAt
+	}
+	return protocol.SessionInfo{
+		ID: st.ID, Cwd: st.Cwd, Title: st.Title, Source: protocol.SourceNeutrino,
+		Status: m.liveStatus(st), Model: st.Model, PermissionMode: st.PermissionMode,
+		LastActive: last, CreatedAt: st.CreatedAt, Attachable: live, Live: live,
+	}
+}
+
+func (m *Manager) liveStatus(st sessionState) string {
+	if !m.tmux.HasSession(st.Tmux) {
+		return protocol.StatusEnded
+	}
+	if dead, code, err := m.tmux.PaneInfo(st.Tmux); err == nil && dead {
+		if code != 0 {
+			return protocol.StatusFailed
+		}
+		return protocol.StatusEnded
+	}
+	switch st.LastStatus {
+	case protocol.StatusWaiting, protocol.StatusIdle, protocol.StatusRunning:
+		return st.LastStatus
+	default:
+		return protocol.StatusRunning
+	}
+}
+
+func (m *Manager) Create(p protocol.CreateSessionParams) (protocol.SessionInfo, error) {
+	cwd, err := config.EnsureWithinRoots(p.Cwd, m.cfg.AllowedRoots)
+	if err != nil {
+		return protocol.SessionInfo{}, err
+	}
+	title := strings.TrimSpace(p.Title)
+	if title == "" {
+		title = firstLine(p.Prompt)
+	}
+	if title == "" {
+		title = "新会话"
+	}
+	id := authUUID()
+	name := tmuxName(id)
+	args := []string{"--session-id", id, "-n", title}
+	if p.Model != "" {
+		args = append(args, "--model", p.Model)
+	}
+	if p.PermissionMode != "" {
+		if !validPermissionMode(p.PermissionMode) {
+			return protocol.SessionInfo{}, fmt.Errorf("unsupported permission mode %q", p.PermissionMode)
+		}
+		args = append(args, "--permission-mode", p.PermissionMode)
+	}
+	command := commandLine(m.cfg.ClaudeBin, args...)
+	if err := m.tmux.NewSession(name, cwd, command); err != nil {
+		return protocol.SessionInfo{}, err
+	}
+	if err := m.waitSession(name, 3*time.Second); err != nil {
+		return protocol.SessionInfo{}, err
+	}
+	now := protocol.NowMillis()
+	st := sessionState{
+		ID: id, Tmux: name, Cwd: cwd, Title: title, Model: p.Model,
+		PermissionMode: p.PermissionMode, CreatedAt: now, LastEventAt: now,
+		LastStatus: protocol.StatusRunning,
+	}
+	if err := m.state.put(st); err != nil {
+		return protocol.SessionInfo{}, err
+	}
+	if strings.TrimSpace(p.Prompt) != "" {
+		go func() {
+			time.Sleep(700 * time.Millisecond)
+			_ = m.Input(id, protocol.InputParams{Text: p.Prompt})
+		}()
+	}
+	return m.infoFromState(st), nil
+}
+
+func (m *Manager) Resume(id string) (protocol.SessionInfo, error) {
+	if st, ok := m.state.get(id); ok && m.tmux.HasSession(st.Tmux) {
+		return m.infoFromState(st), nil
+	}
+	var cwd, title string
+	if st, ok := m.state.get(id); ok {
+		cwd, title = st.Cwd, st.Title
+	}
+	if cwd == "" {
+		path, err := transcript.FindByID(m.cfg.ClaudeDir, id)
+		if err != nil {
+			return protocol.SessionInfo{}, err
+		}
+		sess, err := transcript.ParseFile(path)
+		if err != nil {
+			return protocol.SessionInfo{}, err
+		}
+		cwd, title = sess.Meta.Cwd, sess.Meta.Title
+	}
+	if title == "" {
+		title = "恢复的会话"
+	}
+	if _, err := config.EnsureWithinRoots(cwd, m.cfg.AllowedRoots); err != nil {
+		return protocol.SessionInfo{}, err
+	}
+	name := tmuxName(id)
+	args := []string{"--resume", id, "-n", title}
+	command := commandLine(m.cfg.ClaudeBin, args...)
+	if err := m.tmux.NewSession(name, cwd, command); err != nil {
+		return protocol.SessionInfo{}, err
+	}
+	if err := m.waitSession(name, 3*time.Second); err != nil {
+		return protocol.SessionInfo{}, err
+	}
+	now := protocol.NowMillis()
+	st := sessionState{ID: id, Tmux: name, Cwd: cwd, Title: title, CreatedAt: now, LastEventAt: now, LastStatus: protocol.StatusRunning}
+	if err := m.state.put(st); err != nil {
+		return protocol.SessionInfo{}, err
+	}
+	return m.infoFromState(st), nil
+}
+
+func (m *Manager) Messages(id string, limit int) ([]protocol.Message, error) {
+	path, err := transcript.FindByID(m.cfg.ClaudeDir, id)
+	if err != nil {
+		return []protocol.Message{}, nil
+	}
+	sess, err := transcript.ParseFile(path)
+	if err != nil {
+		return nil, err
+	}
+	msgs := sess.Messages
+	if limit > 0 && len(msgs) > limit {
+		msgs = msgs[len(msgs)-limit:]
+	}
+	if msgs == nil {
+		msgs = []protocol.Message{}
+	}
+	return msgs, nil
+}
+
+func (m *Manager) Input(id string, p protocol.InputParams) error {
+	st, ok := m.state.get(id)
+	if !ok {
+		return fmt.Errorf("session %s is not managed by neutrino (read-only)", id)
+	}
+	if !m.tmux.HasSession(st.Tmux) {
+		return fmt.Errorf("session %s is not running; resume it first", id)
+	}
+	if err := m.tmux.SendText(st.Tmux, p.Text); err != nil {
+		return err
+	}
+	m.setStatus(id, protocol.StatusRunning)
+	return nil
+}
+
+func (m *Manager) Key(id string, p protocol.KeyParams) error {
+	st, ok := m.state.get(id)
+	if !ok {
+		return fmt.Errorf("session %s is not managed by neutrino", id)
+	}
+	if !m.tmux.HasSession(st.Tmux) {
+		return fmt.Errorf("session %s is not running", id)
+	}
+	if err := m.tmux.SendKey(st.Tmux, p.Key); err != nil {
+		return err
+	}
+	if p.Key == "Enter" || p.Key == "y" || p.Key == "n" || len(p.Key) == 1 {
+		m.setStatus(id, protocol.StatusRunning)
+	}
+	return nil
+}
+
+func (m *Manager) Stop(id string) error {
+	st, ok := m.state.get(id)
+	if !ok {
+		return fmt.Errorf("session %s is not managed by neutrino", id)
+	}
+	if m.tmux.HasSession(st.Tmux) {
+		if err := m.tmux.KillSession(st.Tmux); err != nil {
+			return err
+		}
+	}
+	st.LastStatus = protocol.StatusEnded
+	st.LastEventAt = protocol.NowMillis()
+	return m.state.put(st)
+}
+
+func (m *Manager) Pane(id string) (protocol.PaneResult, error) {
+	st, ok := m.state.get(id)
+	if !ok || !m.tmux.HasSession(st.Tmux) {
+		return protocol.PaneResult{}, fmt.Errorf("session %s is not running", id)
+	}
+	text, err := m.tmux.Capture(st.Tmux, false, 120)
+	if err != nil {
+		return protocol.PaneResult{}, err
+	}
+	return protocol.PaneResult{Text: text, Options: parseOptions(text)}, nil
+}
+
+func (m *Manager) Attach(id string, cols, rows int, send func([]byte) error) (*Terminal, error) {
+	st, ok := m.state.get(id)
+	if !ok {
+		return nil, fmt.Errorf("session %s is not managed by neutrino", id)
+	}
+	if !m.tmux.HasSession(st.Tmux) {
+		return nil, fmt.Errorf("session %s is not running", id)
+	}
+	cmd := exec.Command(m.cfg.TmuxBin, "attach-session", "-t", st.Tmux)
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
+	ptmx, err := pty.Start(cmd)
+	if err != nil {
+		return nil, err
+	}
+	if cols <= 0 || rows <= 0 {
+		cols, rows = 100, 30
+	}
+	_ = pty.Setsize(ptmx, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
+	term := &Terminal{ptmx: ptmx, cmd: cmd, done: make(chan struct{}), send: send}
+	go func() {
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := ptmx.Read(buf)
+			if n > 0 {
+				if sendErr := send(buf[:n]); sendErr != nil {
+					break
+				}
+			}
+			if err != nil {
+				if !errors.Is(err, io.EOF) {
+					// The client will display the closed terminal; no need to spam logs.
+				}
+				break
+			}
+		}
+		term.Close()
+	}()
+	return term, nil
+}
+
+func (m *Manager) SetOverlayStatus(id, status string) {
+	m.mu.Lock()
+	if status == "" {
+		delete(m.overlay, id)
+	} else {
+		m.overlay[id] = status
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) getOverlay(id string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.overlay[id]
+}
+
+func (m *Manager) setStatus(id, status string) {
+	if status == "" {
+		return
+	}
+	if st, ok := m.state.get(id); ok {
+		st.LastStatus = status
+		st.LastEventAt = protocol.NowMillis()
+		_ = m.state.put(st)
+		return
+	}
+	m.SetOverlayStatus(id, status)
+}
+
+func (m *Manager) SessionInfo(id string) (protocol.SessionInfo, bool) {
+	if st, ok := m.state.get(id); ok {
+		return m.infoFromState(st), true
+	}
+	for _, meta := range m.mustScan() {
+		if meta.ID == id {
+			status := m.getOverlay(id)
+			if status == "" {
+				status = protocol.StatusEnded
+			}
+			return protocol.SessionInfo{ID: id, Cwd: meta.Cwd, Title: meta.Title, Source: protocol.SourceNative, Status: status, LastActive: meta.LastActive}, true
+		}
+	}
+	return protocol.SessionInfo{}, false
+}
+
+func (m *Manager) PaneOptions(id string) []protocol.ApprovalOption {
+	st, ok := m.state.get(id)
+	if !ok || !m.tmux.HasSession(st.Tmux) {
+		return nil
+	}
+	text, err := m.tmux.Capture(st.Tmux, false, 120)
+	if err != nil {
+		return nil
+	}
+	return parseOptions(text)
+}
+
+func (m *Manager) LastAssistantText(id string) string {
+	path, err := transcript.FindByID(m.cfg.ClaudeDir, id)
+	if err != nil {
+		return ""
+	}
+	sess, err := transcript.ParseFile(path)
+	if err != nil {
+		return ""
+	}
+	for i := len(sess.Messages) - 1; i >= 0; i-- {
+		if sess.Messages[i].Role != "assistant" {
+			continue
+		}
+		for _, b := range sess.Messages[i].Blocks {
+			if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+				return truncate(b.Text, 240)
+			}
+		}
+	}
+	return ""
+}
+
+func (m *Manager) mustScan() []transcript.SessionMeta {
+	metas, _ := transcript.ScanSessions(m.cfg.ClaudeDir)
+	return metas
+}
+
+func (m *Manager) waitSession(name string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if m.tmux.HasSession(name) {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return fmt.Errorf("tmux session %s did not start", name)
+}
+
+func tmuxName(id string) string {
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	return "neu-" + id
+}
+
+func commandLine(bin string, args ...string) string {
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, tmux.Quote(bin))
+	for _, a := range args {
+		parts = append(parts, tmux.Quote(a))
+	}
+	return strings.Join(parts, " ")
+}
+
+func validPermissionMode(mode string) bool {
+	switch mode {
+	case "acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan":
+		return true
+	}
+	return false
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	return truncate(strings.Join(strings.Fields(s), " "), 48)
+}
+
+var optionRe = regexp.MustCompile(`^\s*[❯>]?\s*(\d{1,2})\.\s+(.+?)\s*$`)
+
+func parseOptions(text string) []protocol.ApprovalOption {
+	lines := strings.Split(text, "\n")
+	byKey := map[string]string{}
+	var order []string
+	for _, line := range lines {
+		m := optionRe.FindStringSubmatch(strings.TrimRight(line, "\r"))
+		if m == nil {
+			continue
+		}
+		key, label := m[1], strings.TrimSpace(m[2])
+		if label == "" {
+			continue
+		}
+		if _, ok := byKey[key]; !ok {
+			order = append(order, key)
+		}
+		byKey[key] = truncate(label, 80)
+	}
+	if len(order) > 6 {
+		order = order[len(order)-6:]
+	}
+	out := make([]protocol.ApprovalOption, 0, len(order))
+	for _, k := range order {
+		out = append(out, protocol.ApprovalOption{Key: k, Label: byKey[k]})
+	}
+	return out
+}
+
+func truncate(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
+// authUUID is kept here to avoid importing auth (which pulls in argon2) into
+// every session file; it produces the same RFC 4122 v4 format.
+func authUUID() string {
+	return newUUID()
+}

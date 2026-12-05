@@ -1,0 +1,123 @@
+package transcript
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func writeFixture(t *testing.T, root, id string) string {
+	t.Helper()
+	dir := filepath.Join(root, "projects", "-work-demo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, id+".jsonl")
+	lines := []string{
+		`{"type":"user","sessionId":"` + id + `","cwd":"/work/demo","timestamp":"2026-12-05T10:00:00Z","uuid":"u1","message":{"role":"user","content":"修复导出接口的权限校验，并补测试。"}}`,
+		`{"type":"assistant","sessionId":"` + id + `","cwd":"/work/demo","timestamp":"2026-12-05T10:00:01Z","uuid":"a1","apiBlockIndex":0,"message":{"id":"m1","role":"assistant","content":[{"type":"thinking","thinking":"先看代码"}]}}`,
+		`{"type":"assistant","sessionId":"` + id + `","cwd":"/work/demo","timestamp":"2026-12-05T10:00:02Z","uuid":"a2","apiBlockIndex":1,"message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"我先检查现有实现。"}]}}`,
+		`{"type":"assistant","sessionId":"` + id + `","cwd":"/work/demo","timestamp":"2026-12-05T10:00:03Z","uuid":"a3","apiBlockIndex":2,"message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"command":"go test ./..."}}]}}`,
+		`{"type":"user","sessionId":"` + id + `","cwd":"/work/demo","timestamp":"2026-12-05T10:00:04Z","uuid":"u2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-1","content":[{"type":"text","text":"ok  demo  0.2s"}],"is_error":false}]}}`,
+		`{"type":"ai-title","sessionId":"` + id + `","aiTitle":"导出权限校验"}`,
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for _, line := range lines {
+		if _, err := f.WriteString(line + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
+func TestParseFile(t *testing.T) {
+	root := t.TempDir()
+	path := writeFixture(t, root, "sess-1")
+	s, err := ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Meta.ID != "sess-1" || s.Meta.Cwd != "/work/demo" {
+		t.Fatalf("bad meta: %+v", s.Meta)
+	}
+	if s.Meta.Title != "导出权限校验" {
+		t.Fatalf("bad title: %q", s.Meta.Title)
+	}
+	if len(s.Messages) < 4 {
+		t.Fatalf("expected messages, got %d", len(s.Messages))
+	}
+	var sawTool, sawResult bool
+	for _, m := range s.Messages {
+		for _, b := range m.Blocks {
+			if b.Type == "tool_use" && b.Name == "Bash" {
+				sawTool = true
+			}
+			if b.Type == "tool_result" && b.ToolID == "tool-1" && b.Content == "ok  demo  0.2s" {
+				sawResult = true
+			}
+		}
+	}
+	if !sawTool || !sawResult {
+		t.Fatalf("tool blocks missing: %+v", s.Messages)
+	}
+	if s.Meta.FirstUser == "" || s.Meta.LastAssistant == "" {
+		t.Fatalf("summary fields missing: %+v", s.Meta)
+	}
+}
+
+func TestScanAndFind(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "sess-2")
+	metas, err := ScanSessions(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(metas) != 1 || metas[0].ID != "sess-2" {
+		t.Fatalf("unexpected metas: %+v", metas)
+	}
+	path, err := FindByID(root, "sess-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(path) != "sess-2.jsonl" {
+		t.Fatalf("unexpected path: %s", path)
+	}
+	if _, err := FindByID(root, "missing"); err == nil {
+		t.Fatal("missing session found")
+	}
+}
+
+func TestParseUnicodeAndToolResultString(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "projects", "x")
+	_ = os.MkdirAll(dir, 0o755)
+	path := filepath.Join(dir, "zh.jsonl")
+	content := `{"type":"user","sessionId":"zh","cwd":"/tmp","timestamp":"2026-12-05T10:00:00Z","message":{"role":"user","content":"你好，世界"}}` + "\n"
+	content += `{"type":"user","sessionId":"zh","timestamp":"2026-12-05T10:00:01Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"纯文本输出","is_error":true}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Meta.FirstUser != "你好，世界" {
+		t.Fatalf("unicode lost: %q", s.Meta.FirstUser)
+	}
+	if len(s.Messages) != 2 || s.Messages[1].Blocks[0].IsError != true {
+		t.Fatalf("unexpected messages: %+v", s.Messages)
+	}
+}
+
+func TestFindByIDRejectsTraversal(t *testing.T) {
+	root := t.TempDir()
+	for _, id := range []string{"../secret", "a/b", "..", ""} {
+		if _, err := FindByID(root, id); err == nil {
+			t.Fatalf("accepted unsafe id %q", id)
+		}
+	}
+}

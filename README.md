@@ -1,0 +1,216 @@
+# neutrino（中微子）
+
+> 把 `ssh → tmux → cd → claude` 收进一个界面。
+> 不造新 Agent，只做原生 Claude Code 的遥控器。
+
+neutrino 是一个自托管的单用户控制面：一台 hub 管理多台机器上的原生 Claude Code 会话。手机或电脑打开同一个 PWA，就能继续会话、看终端、处理权限确认、收通知、生成跨机器日报。
+
+- **原生**：会话就是 Claude Code 自己的 session，在 neutrino 里创建的会话，SSH 到机器上 `claude --resume` 一定能看到。
+- **零同步**：transcript、代码、产物都留在原机器，hub 只缓存元数据。
+- **可逃逸**：底层是 tmux；hub 或 node 挂了，`ssh + tmux attach` 仍能继续干活。
+- **单二进制**：一个 `neu` 同时是 hub、node 和 CLI；bbolt KV、通知、前端资源都嵌在里面。
+
+设计文档见 [design.md](design.md)，面向用户的使用说明见 [USER_GUIDE.md](USER_GUIDE.md)，依赖明细见 [DEPENDENCIES.md](DEPENDENCIES.md)。
+
+---
+
+## 架构
+
+```
+手机 / 电脑（PWA）
+        │ HTTPS + WSS
+        ▼
+hub（一台常开服务器）
+  auth · 节点路由 · 通知 · 日报 · bbolt
+        ▲
+        │ node 主动出站 WSS（无需公网端口）
+   ┌────┼──────────────┬──────────────┐
+node cloud-01      node cloud-02   node gpu-3090 / laptop
+   │                   │
+tmux + 原生 claude    ...
+~/.claude/projects/**/*.jsonl
+```
+
+- node 以你的 Unix 用户运行，不需要 root，也不开放入站端口。
+- hub 不保存会话原文；transcript 永远在 node 上。
+- 单用户设计；多个同事各自使用自己的 hub 实例即可，不需要多租户。
+
+## 已实现（MVP）
+
+- 单用户登录、一次性接入码、node token、Web Push / Bark 通知。
+- 机器列表、在线状态、CPU/内存/磁盘/GPU/claude 版本概览。
+- 扫描原生 transcript，列出历史会话；一键新建 / 恢复。
+- 原生 `claude --session-id` + tmux 运行；终端 PTY 实时流；快捷按键。
+- 聊天视图（Markdown、工具调用、思考折叠、轮询刷新）、原始终端切换。
+- Claude Code hooks：等待确认 / 完成 / 会话开始结束；终端屏幕选项解析成按钮，永不自动批准。
+- 跨机器日报：本地提取事实、生成可编辑 Markdown、复制；不含 AI 润色。
+- 安装脚本、systemd user service、`neu doctor`、内置 autocert（可选）。
+
+**尚未实现（见路线图）**：AI 日报润色、定时日报、纳管 `claude agents` 后台会话、设备管理页、结构化审计、图片/视频产物预览、多用户/团队共享。
+
+## 快速开始（本机）
+
+依赖：Go 1.24+、Node 20+（仅构建前端）、tmux、Claude Code CLI。
+
+```bash
+make build                  # npm ci + esbuild + go build -> bin/neu
+./bin/neu hub init --listen 127.0.0.1:8787 --password 'change-me-now'
+./bin/neu hub serve
+```
+
+打开 <http://127.0.0.1:8787>，用刚才的密码登录；在「我的 → 接入机器」拿到接入码。本机或另一台机器执行（远程时把 `127.0.0.1` 换成 hub 地址）：
+
+```bash
+./bin/neu node join --hub http://127.0.0.1:8787 --code <CODE> --name my-node
+./bin/neu hooks install --config ~/.config/neutrino/node.json
+./bin/neu node serve
+```
+
+`install.sh` 会自动执行 join 和 hooks install。另一个终端里可以跑 `./bin/neu doctor` 检查 tmux、claude、hooks 和 hub 连通性。
+
+> `node join` 默认允许 `$HOME` 下的目录；可用 `--roots /path/a,/path/b` 收紧。
+> hook 默认走数据目录下的 Unix socket，不占端口；也支持 `--hook-listen 127.0.0.1:7788`。
+
+## 部署到服务器
+
+### 方式 A：hub 直接终结 TLS（内置 autocert）
+
+需要有域名，并把 80/443 解析到 hub 服务器；进程需要绑定 80/443 的权限。
+
+```bash
+sudo ./bin/neu hub init --domain hub.example.com --listen 0.0.0.0:443 --public-url https://hub.example.com
+sudo ./bin/neu hub serve
+```
+
+### 方式 B：放在 Caddy / Nginx 后面（推荐已有反代时）
+
+```bash
+./bin/neu hub init --listen 127.0.0.1:8787 --public-url https://hub.example.com
+./bin/neu hub serve
+```
+
+反向代理把 `https://hub.example.com` 转到 `127.0.0.1:8787`，并支持 WebSocket。Caddy 示例：
+
+```caddyfile
+hub.example.com {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+### 方式 C：只在内网 / Tailscale
+
+把 `--listen` 绑到内网地址或 `127.0.0.1`，用 Tailscale Serve / 公司 VPN 访问。Web Push 需要安全上下文；Tailscale 的 HTTPS 域名可用。
+
+### 机器接入脚本
+
+PWA 的「接入机器」会生成一行命令，例如：
+
+```bash
+curl -fsSL https://hub.example.com/install.sh | sh -s -- --code ABCD2345
+```
+
+脚本会下载当前平台的 `neu`、执行 `node join`、安装 Claude Code hooks，并在 Linux 上创建 systemd user service。macOS 会提示手动启动 `neu node serve`。
+
+> `/download/neu` 默认提供 hub 自身的二进制。需要给其他架构发版时，先执行 `make dist`，把 `dist/neu-<os>-<arch>` 放到 hub 可执行文件旁边或 `bin/../dist/` 下；否则 hub 会返回 404。
+
+## CLI
+
+```
+neu hub init [--listen ...] [--public-url ...] [--domain ...] [--password ...] [--force]
+neu hub serve [--config ...]
+neu hub passwd [--config ...]
+neu node join --hub URL --code CODE [--name ...] [--roots ...] [--claude-dir ...]
+neu node serve [--config ...]
+neu hooks install|uninstall [--settings PATH] [--config PATH]
+neu hook                    # Claude Code hooks 调用，不手动运行
+neu status [--config ...]    # 本机会话列表
+neu attach <session-id>      # 本机 tmux attach
+neu doctor [--config ...]
+neu version
+```
+
+配置默认位置（受 `NEUTRINO_CONFIG_DIR` / `NEUTRINO_DATA_DIR` 影响）：
+
+- hub：`~/.config/neutrino/hub.json`，数据 `~/.local/share/neutrino/`
+- node：`~/.config/neutrino/node.json`，数据 `~/.local/share/neutrino/`
+- Claude：`~/.claude`（可用 `CLAUDE_CONFIG_DIR` 或 `--claude-dir` 覆盖）
+
+hub 配置包含 Argon2id 管理员哈希、cookie secret、VAPID 密钥；node 配置包含 node token 和 hook token。文件权限 0600。
+
+## 通知
+
+- Web Push：在「我的 → 推送通知」启用；iOS 需 16.4+ 且把 PWA 添加到主屏幕。
+- Bark：在 `hub.json` 里设置 `bark_url`（例如 `https://api.day.app/YOUR_KEY`）。
+- 通知来源是 Claude Code hooks；即使你直接 SSH 跑 `claude`，只要 hooks 安装在该用户下，通知也会到达。
+- 收到「等待确认」时，neutrino 会截取终端最后若干行解析编号选项；解析失败时只展示终端和数字键，不猜。
+
+## 日报
+
+「日报」页选择日期生成。node 从 transcript 中提取用户需求、Claude 总结、改动文件、关键命令、错误和 git 信息，hub 汇总成 Markdown。**不调用 LLM**，可编辑、复制。AI 润色和定时生成尚未实现。
+
+## 测试
+
+```bash
+make test        # go test ./...
+make test-race   # 需要 tmux 的集成测试也会跑
+make vet
+make smoke       # 端到端：hub + node + fake claude + 会话 + hooks + 日报
+npm run build    # 验证前端构建
+```
+
+`make smoke` 需要 `curl`、`tmux`、`python3`，不会调用真实 Claude、不会消耗模型额度。
+
+测试覆盖：
+
+- Argon2id 密码、签名 cookie、token 与 UUID。
+- transcript 解析（文本、思考、工具调用、工具结果、中文、标题）。
+- bbolt 节点/会话/通知/日报/接入码/推送订阅。
+- hooks 合并、幂等安装、卸载保留用户 hooks；事件到通知的映射。
+- 真实 tmux + fake claude 的会话创建、prompt 发送、transcript 读取、停止。
+- hub 登录、静态资源、接入码、node WebSocket、通知入库、安装脚本。
+- 日报 Markdown 生成、权限选项解析。
+
+没有真实 Claude 也能回归：测试使用 fake claude，不消耗模型额度。
+
+## 目录
+
+```
+cmd/neu/                  CLI 入口（hub/node/hook/hooks/doctor...）
+internal/
+  auth/                   密码、cookie、token、UUID
+  config/                 路径、配置、目录白名单
+  store/                  bbolt 元数据
+  transcript/             原生 JSONL 解析与扫描
+  tmux/                   tmux 命令封装
+  node/                   会话管理、PTY、hooks、日报提取、指标
+  hub/                    HTTP/WS、节点注册、通知、推送、日报
+  protocol/               共享 JSON 类型
+  web/                    前端 embed
+web/src/                  PWA 源码（原生 JS + xterm.js）
+internal/web/dist/        构建产物（embed 进二进制）
+scripts/                  构建与图标脚本
+```
+
+## 安全注意
+
+- 公网 hub 等价于公网 SSH 入口。请使用 HTTPS、强密码、尽量放在 Tailscale / 公司 VPN 后。
+- node 以你的 Unix 用户运行；终端继承该用户的全部权限（包括 sudo）。生产环境请收紧权限。
+- 所有 Claude 权限确认都需要你手动选择；neutrino 不会自动批准。`bypassPermissions` 只应在隔离环境使用。
+- Web Push 载荷经过浏览器推送服务；默认只发标题/少量正文，不发代码内容。
+- 共享服务器必须一人一个 Unix 账号、一人一个 node；共用登录就没有会话隔离。
+
+## 已知限制
+
+- 单用户；多用户/团队版未实现（每人一套实例即可）。
+- 会话列表和历史来自原生 transcript；不是 neutrino 启动、也不在 tmux 里的交互式会话，只能读取和收通知，不能远程接管。
+- 聊天刷新是 2 秒轮询，不是完整的事件推送；终端是实时 WebSocket。
+- 日报 AI 润色、定时生成、`claude agents` 后台会话纳管尚未实现。
+- 结构化审计、设备管理页、产物预览尚未实现。
+- `install.sh` 默认下载 hub 当前平台二进制；跨架构请用 `make dist` 并提供对应文件。
+- Windows node 未支持；Linux 和 macOS 可用。
+
+## 文档
+
+- [design.md](design.md)：完整产品与技术设计。
+- [USER_GUIDE.md](USER_GUIDE.md)：面向用户的操作手册。
+- [DEPENDENCIES.md](DEPENDENCIES.md)：Go / 前端依赖清单与维护方式。
