@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -99,11 +100,11 @@ func ScanSessions(root string) ([]SessionMeta, error) {
 		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
 		}
-		sess, err := ParseFile(path)
-		if err != nil || sess.Meta.ID == "" {
+		meta, err := ParseMetaFile(path)
+		if err != nil || meta.ID == "" {
 			return nil
 		}
-		out = append(out, sess.Meta)
+		out = append(out, meta)
 		return nil
 	})
 	if err != nil {
@@ -114,6 +115,115 @@ func ScanSessions(root string) ([]SessionMeta, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].LastActive > out[j].LastActive })
 	return out, nil
+}
+
+// ParseMetaFile reads only the head and tail of a transcript. Session lists
+// must stay fast even when Claude Code has written hundreds of megabytes of
+// tool output into a project's transcript.
+func ParseMetaFile(path string) (SessionMeta, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return SessionMeta{}, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return SessionMeta{}, err
+	}
+	meta := SessionMeta{
+		ID:   strings.TrimSuffix(filepath.Base(path), ".jsonl"),
+		Path: path, LastActive: st.ModTime().UnixMilli(),
+	}
+	titleSet := false
+	const window = 512 * 1024
+	// Head: session id, cwd, first user prompt, and early titles.
+	if _, err := f.Seek(0, io.SeekStart); err == nil {
+		scanMeta(f, window, false, &meta, &titleSet)
+	}
+	// Tail: ai-title, last prompt, cwd, and recent timestamps.
+	if st.Size() > 0 {
+		start := st.Size() - window
+		if start < 0 {
+			start = 0
+		}
+		if _, err := f.Seek(start, io.SeekStart); err == nil {
+			scanMeta(f, window, start > 0, &meta, &titleSet)
+		}
+	}
+	if meta.Title == "" {
+		meta.Title = "会话 " + shortID(meta.ID)
+	}
+	return meta, nil
+}
+
+func scanMeta(f *os.File, limit int64, tail bool, meta *SessionMeta, titleSet *bool) {
+	sc := bufio.NewScanner(io.LimitReader(f, limit))
+	sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
+	first := true
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		if tail && first {
+			// A tail window can start in the middle of a JSONL record.
+			first = false
+			if !strings.HasPrefix(line, "{") {
+				continue
+			}
+		}
+		first = false
+		var r record
+		if json.Unmarshal([]byte(line), &r) != nil {
+			continue
+		}
+		if r.SessionID != "" {
+			meta.ID = r.SessionID
+		}
+		if r.Cwd != "" && meta.Cwd == "" {
+			meta.Cwd = r.Cwd
+		}
+		if r.AITitle != "" {
+			meta.Title = strings.TrimSpace(r.AITitle)
+			*titleSet = true
+		} else if r.Summary != "" && *titleSet == false {
+			meta.Title = strings.TrimSpace(r.Summary)
+		} else if r.LastPrompt != "" && meta.Title == "" {
+			meta.Title = cleanTitle(r.LastPrompt)
+		}
+		if r.Message == nil || r.Message.Role != "user" || r.IsSidechain {
+			continue
+		}
+		text := recordText(r.Message.Content)
+		if text == "" || meta.FirstUser != "" {
+			continue
+		}
+		meta.FirstUser = text
+		if !*titleSet && meta.Title == "" {
+			meta.Title = cleanTitle(text)
+		}
+	}
+}
+
+func recordText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		return strings.TrimSpace(str)
+	}
+	var blocks []rawBlock
+	if json.Unmarshal(raw, &blocks) != nil {
+		return ""
+	}
+	var parts []string
+	for _, b := range blocks {
+		if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+			parts = append(parts, b.Text)
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
 func ParseFile(path string) (*Session, error) {

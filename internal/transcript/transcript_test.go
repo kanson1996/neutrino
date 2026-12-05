@@ -3,6 +3,7 @@ package transcript
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -119,5 +120,31 @@ func TestFindByIDRejectsTraversal(t *testing.T) {
 		if _, err := FindByID(root, id); err == nil {
 			t.Fatalf("accepted unsafe id %q", id)
 		}
+	}
+}
+
+func TestParseMetaFileReadsHeadAndTail(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "projects", "big")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "big-id.jsonl")
+	var b strings.Builder
+	b.WriteString(`{"type":"user","sessionId":"big-id","cwd":"/work/big","timestamp":"2026-12-05T10:00:00Z","message":{"role":"user","content":"开头问题"}}` + "\n")
+	// Force the tail scan window past the start of the file.
+	b.WriteString(`{"type":"assistant","sessionId":"big-id","cwd":"/work/big","timestamp":"2026-12-05T10:00:01Z","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"`)
+	b.WriteString(strings.Repeat("x", 600*1024))
+	b.WriteString(`"}]}}` + "\n")
+	b.WriteString(`{"type":"ai-title","sessionId":"big-id","aiTitle":"尾部标题"}` + "\n")
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := ParseMetaFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != "big-id" || m.Cwd != "/work/big" || m.Title != "尾部标题" || m.FirstUser != "开头问题" {
+		t.Fatalf("bad meta: %+v", m)
 	}
 }

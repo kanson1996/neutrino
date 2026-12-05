@@ -13,7 +13,7 @@ import (
 )
 
 func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	nodes := s.summaries(ctx)
 	recent := make([]protocol.SessionInfo, 0)
@@ -28,7 +28,7 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": s.summaries(ctx)})
 }
@@ -108,7 +108,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "node is required")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	sessions, err := s.sessionsForNode(ctx, nodeID)
 	if err != nil {
@@ -174,7 +174,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	var messages []protocol.Message
 	err := s.reg.Call(ctx, nodeID, protocol.MethodMessages, id, protocol.MessagesParams{Limit: limit}, &messages)
