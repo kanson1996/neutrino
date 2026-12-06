@@ -49,7 +49,7 @@ func main() {
 	case "doctor":
 		err = doctorCmd(os.Args[2:])
 	case "version", "--version", "-v":
-		fmt.Printf("neutrino %s\n", protocol.Version)
+		fmt.Printf("neutrino %s (%s/%s)\n", protocol.Version, runtime.GOOS, runtime.GOARCH)
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -497,6 +497,7 @@ func doctorCmd(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	fmt.Printf("platform:    %s/%s\n", runtime.GOOS, runtime.GOARCH)
 	cfg, err := loadNode(*path)
 	if err != nil {
 		fmt.Printf("node config: MISSING (%v)\n", err)

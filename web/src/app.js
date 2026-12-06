@@ -192,6 +192,7 @@ function cleanup() {
   S.session = null;
   if (S.terminal) {
     try { S.terminal.ws && S.terminal.ws.close(); } catch (_) {}
+    try { S.terminal.ro && S.terminal.ro.disconnect(); } catch (_) {}
     try { S.terminal.term && S.terminal.term.dispose(); } catch (_) {}
     S.terminal = null;
   }
@@ -645,7 +646,6 @@ function initTerminal() {
   fit.fit();
   const wsURL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/terminal?node=${encodeURIComponent(S.session.nodeId)}&session=${encodeURIComponent(S.session.id)}`;
   const ws = new WebSocket(wsURL);
-  S.terminal = { term, fit, ws };
   ws.onopen = () => {
     ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     term.focus();
@@ -671,6 +671,13 @@ function initTerminal() {
       ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     }
   };
+  const ro = new ResizeObserver(() => {
+    const panel = document.getElementById("terminal-panel");
+    if (!panel || panel.classList.contains("hidden")) return;
+    resize();
+  });
+  ro.observe(host);
+  S.terminal = { term, fit, ws, ro };
   window.addEventListener("resize", resize);
   setTimeout(resize, 120);
 }
@@ -684,7 +691,17 @@ function toggleTerminal() {
   panel.classList.toggle("hidden");
   if (!panel.classList.contains("hidden")) {
     if (!S.terminal) initTerminal();
-    setTimeout(() => { try { S.terminal?.fit.fit(); S.terminal?.term.focus(); } catch (_) {} }, 80);
+    setTimeout(() => {
+      const term = S.terminal;
+      if (!term) return;
+      try { term.fit.fit(); } catch (_) {}
+      try {
+        if (term.ws.readyState === WebSocket.OPEN) {
+          term.ws.send(JSON.stringify({ type: "resize", cols: term.term.cols, rows: term.term.rows }));
+        }
+      } catch (_) {}
+      try { term.term.focus(); } catch (_) {}
+    }, 80);
   }
 }
 

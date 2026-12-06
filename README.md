@@ -53,10 +53,15 @@ tmux + 原生 claude    ...
 依赖：Go 1.24+、Node 20+（仅构建前端）、tmux、Claude Code CLI。
 
 ```bash
-make build                  # npm ci + esbuild + go build -> bin/neu
+make build                  # npm ci + esbuild + go build -> bin/neu（仅本机架构）
 ./bin/neu hub init --listen 127.0.0.1:8787 --password 'change-me-now'
 ./bin/neu hub serve
 ```
+
+> `make build` 产出的是**构建机自身平台**的二进制（例如 Apple Silicon Mac 上是 `darwin/arm64`）。
+> 复制到 Linux 服务器运行会报 `cannot execute binary file: Exec format error`，请改用
+> `make linux-amd64` / `make linux-arm64`（产物为 `bin/neu-linux-<arch>`），或 `make dist` 生成全平台二进制。
+> 用 `./bin/neu version` 可以看到二进制平台，方便确认。
 
 打开 <http://127.0.0.1:8787>，用刚才的密码登录；在「我的 → 接入机器」拿到接入码。本机或另一台机器执行（远程时把 `127.0.0.1` 换成 hub 地址）：
 
@@ -113,6 +118,10 @@ curl -fsSL https://hub.example.com/install.sh | sh -s -- --code ABCD2345
 
 > `/download/neu` 默认提供 hub 自身的二进制。需要给其他架构发版时，先执行 `make dist`，把 `dist/neu-<os>-<arch>` 放到 hub 可执行文件旁边或 `bin/../dist/` 下；否则 hub 会返回 404。
 
+> 如果目标机器报 `Exec format error`，说明复制过去的是别的平台（通常是 Mac）的二进制：用
+> `make linux-amd64`（或 `make linux-arm64`）重新构建，把 `bin/neu-linux-<arch>` 传到服务器。
+> `./bin/neu doctor` / `./bin/neu version` 会打印 `GOOS/GOARCH`。
+
 ## CLI
 
 ```
@@ -151,6 +160,9 @@ hub 配置包含 Argon2id 管理员哈希、cookie secret、VAPID 密钥；node 
 ## 测试
 
 ```bash
+make linux-amd64 # 交叉编译 Linux x86_64 -> bin/neu-linux-amd64
+make linux-arm64 # 交叉编译 Linux arm64 -> bin/neu-linux-arm64
+make dist        # 全平台二进制 -> dist/neu-<os>-<arch>
 make test        # go test ./...
 make test-race   # 需要 tmux 的集成测试也会跑
 make vet
