@@ -407,7 +407,8 @@ Claude Code hook
 
 - node 侧纯本地事实提取，输入：时间窗内 transcript、`git log`、`git diff --stat`、工具调用与错误；输出紧凑 facts JSON。
 - hub 合并、按项目分组、生成 Markdown 草稿；所有内容可编辑。
-- AI 润色严格可选：一次 `claude -p`，用 `--safe-mode` 关闭 hooks 等定制（避免递归通知，同时保留正常登录态），禁用工具，`haiku` + 预算上限；只喂事实 JSON，要求不得新增事实。子进程额外带 `NEUTRINO_NO_NOTIFY=1`，`neu hook` 见到即退出，双保险。
+- 成稿严格可选：用户选择任意在线节点，hub 在本地拼 prompt（模板 + 额外消息 + 事实清单），通过 `MethodReport` RPC 让该节点执行一次 `claude -p --safe-mode --tools "" --no-session-persistence`。`--safe-mode` 关闭 CLAUDE.md/skills/plugins/hooks；`--tools ""` 禁止一切工具；`--no-session-persistence` 不写 transcript，所以不会出现在会话列表、也不会污染第二天的 digest。子进程另带 `NEUTRINO_HOOK_DISABLED=1`，`neu hook` 读到该变量直接退出，双保险。提示词要求只使用事实、不得编造，并直接输出 Markdown。
+- 模板与额外消息由用户配置，支持 `{{date}}`；与所选节点/模型一起存在 hub 的 bbolt 中（`settings` bucket），跨设备同步。
 - 存储在 hub 的嵌入式 KV（bbolt）；默认保留 180 天，可关。
 - 无 AI 也能用——这是它比“让 Claude 重读所有聊天”更可控的地方。
 
@@ -422,9 +423,9 @@ Claude Code hook
 | `sessions` | `node_id/session_id` | cwd, title, status, source, last_active |
 | `notifications` | `unix_ms/id` | node_id, session_id, kind, title, body, read_at |
 | `push_subs` | `device_id/endpoint_hash` | endpoint, keys, ua |
-| `reports` | `YYYY-MM-DD` | markdown, facts_json, created_at |
+| `reports` | `YYYY-MM-DD` | markdown, facts_json, generated_by, model, created_at |
 | `audit` | `unix_ms/id` | device_id, action, node_id, session_id, detail |
-| `settings` | key | value |
+| `settings` | `report` | 日报模板、额外消息、所选 node、模型 |
 
 列表用前缀扫描（`node_id/`、`YYYY-MM-`），过期用时间戳 key 顺序删除；写操作在单写事务里串行，量级完全够。node 侧只有一个 `state.json`（原子写）和运行日志；无数据库。会话真相永远在 `~/.claude`。hub 每日做一次 KV 文件快照，保留 7 天。
 

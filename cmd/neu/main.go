@@ -366,6 +366,12 @@ func hookCmd(args []string) error {
 	if err != nil || len(body) == 0 {
 		return nil
 	}
+	// Headless runs (e.g. daily report generation) set this so synthetic
+	// sessions never reach the inbox. Read stdin first so Claude's hook write
+	// does not hit a closed pipe.
+	if os.Getenv("NEUTRINO_HOOK_DISABLED") != "" {
+		return nil
+	}
 	addr := cfg.HookListen
 	client := &http.Client{Timeout: 800 * time.Millisecond}
 	hookURL := ""

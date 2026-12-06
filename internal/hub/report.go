@@ -13,9 +13,38 @@ import (
 	"neutrino/internal/store"
 )
 
+// defaultReportTemplate is used until the user saves their own template.
+const defaultReportTemplate = `# 工作日报 · {{date}}
+
+## 今日概览
+- 
+
+## 按项目
+### 项目名
+- 完成：
+- 关键改动：
+- 问题：
+
+## 风险与阻塞
+- 
+
+## 明天计划
+- 
+`
+
+const (
+	factsTimeout    = 20 * time.Second
+	generateTimeout = 4 * time.Minute
+	maxFactsChars   = 60000
+)
+
 func (s *Server) handleGenerateReport(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Date string `json:"date"`
+		Date     string `json:"date"`
+		Node     string `json:"node"`
+		Template string `json:"template"`
+		Prompt   string `json:"prompt"`
+		Model    string `json:"model"`
 	}
 	_ = decodeJSON(r, &body)
 	date := strings.TrimSpace(body.Date)
@@ -26,13 +55,102 @@ func (s *Server) handleGenerateReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "date must be YYYY-MM-DD")
 		return
 	}
-	records, err := s.st.ListNodes()
-	if err != nil {
+	nodeID := strings.TrimSpace(body.Node)
+	settings := store.ReportSettings{
+		Template: strings.TrimSpace(body.Template), Prompt: body.Prompt,
+		NodeID: nodeID, Model: strings.TrimSpace(body.Model),
+	}
+	if settings.Template == "" {
+		settings.Template = defaultReportTemplate
+	}
+	if err := s.st.SaveReportSettings(settings); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+
+	if nodeID == "" {
+		ctx, cancel := context.WithTimeout(r.Context(), factsTimeout)
+		defer cancel()
+		digests, warnings := s.collectDigests(ctx, date)
+		rep := store.Report{Date: date, CreatedAt: protocol.NowMillis(), Markdown: formatReport(date, digests, warnings)}
+		if err := s.st.SaveReport(rep); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, rep)
+		return
+	}
+
+	rec, err := s.st.GetNode(nodeID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "unknown node")
+		return
+	}
+	if !s.reg.Online(nodeID) {
+		writeError(w, http.StatusBadGateway, rec.Name+" 离线，无法运行 Claude")
+		return
+	}
+	// Claude needs 30-90s. Run it as a background job so slow proxies, screen
+	// locks or a page reload cannot kill the request.
+	job := s.jobs.add()
+	go s.runReportJob(job, *rec, date, settings)
+	writeJSON(w, http.StatusAccepted, map[string]any{"job_id": job.ID, "status": jobStatusRunning})
+}
+
+func (s *Server) runReportJob(job *reportJob, rec store.NodeRecord, date string, settings store.ReportSettings) {
+	ctx, cancel := context.WithTimeout(context.Background(), generateTimeout)
 	defer cancel()
+	digests, warnings := s.collectDigests(ctx, date)
+	facts := formatReport(date, digests, warnings)
+	prompt := buildReportPrompt(date, settings.Template, settings.Prompt, facts)
+	var res protocol.ReportResult
+	err := s.reg.Call(ctx, rec.ID, protocol.MethodReport, "", protocol.ReportParams{
+		Prompt: prompt, Model: settings.Model,
+		TimeoutSec: int(generateTimeout / time.Second),
+	}, &res)
+	if err == nil {
+		md := strings.TrimSpace(res.Markdown)
+		if md == "" {
+			err = fmt.Errorf("%s 上的 Claude 没有返回内容", rec.Name)
+		} else {
+			rep := store.Report{
+				Date: date, Markdown: md, CreatedAt: protocol.NowMillis(),
+				GeneratedBy: nonEmpty(res.NodeName, rec.Name), Model: res.Model,
+			}
+			if err = s.st.SaveReport(rep); err == nil {
+				s.jobs.finish(job, &rep, nil)
+				return
+			}
+		}
+	} else {
+		err = fmt.Errorf("%s 生成失败：%w", rec.Name, err)
+	}
+	s.jobs.finish(job, nil, err)
+}
+
+func (s *Server) handleReportJob(w http.ResponseWriter, r *http.Request) {
+	job, ok := s.jobs.get(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "report job not found")
+		return
+	}
+	resp := map[string]any{"id": job.ID, "status": job.Status}
+	if job.Report != nil {
+		resp["report"] = job.Report
+	}
+	if job.Error != "" {
+		resp["error"] = job.Error
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// collectDigests asks every node for the facts of one day. Offline nodes are
+// reported as warnings instead of failing the whole report.
+func (s *Server) collectDigests(ctx context.Context, date string) ([]protocol.DigestResult, []string) {
+	records, err := s.st.ListNodes()
+	if err != nil {
+		return nil, []string{"读取机器列表失败：" + err.Error()}
+	}
 	type result struct {
 		digest protocol.DigestResult
 		err    error
@@ -41,7 +159,6 @@ func (s *Server) handleGenerateReport(w http.ResponseWriter, r *http.Request) {
 	results := make([]result, len(records))
 	var wg sync.WaitGroup
 	for i := range records {
-		rec := records[i]
 		wg.Add(1)
 		go func(idx int, rec store.NodeRecord) {
 			defer wg.Done()
@@ -53,7 +170,7 @@ func (s *Server) handleGenerateReport(w http.ResponseWriter, r *http.Request) {
 			var d protocol.DigestResult
 			err := s.reg.Call(ctx, rec.ID, protocol.MethodDigest, "", protocol.DigestParams{From: date, To: date}, &d)
 			results[idx].digest, results[idx].err = d, err
-		}(i, rec)
+		}(i, records[i])
 	}
 	wg.Wait()
 	digests := make([]protocol.DigestResult, 0, len(records))
@@ -71,13 +188,36 @@ func (s *Server) handleGenerateReport(w http.ResponseWriter, r *http.Request) {
 		}
 		digests = append(digests, res.digest)
 	}
-	md := formatReport(date, digests, warnings)
-	rep := store.Report{Date: date, Markdown: md, CreatedAt: protocol.NowMillis()}
-	if err := s.st.SaveReport(rep); err != nil {
+	return digests, warnings
+}
+
+func (s *Server) handleGetReportSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.st.GetReportSettings()
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, rep)
+	if strings.TrimSpace(settings.Template) == "" {
+		settings.Template = defaultReportTemplate
+	}
+	writeJSON(w, http.StatusOK, settings)
+}
+
+func (s *Server) handleSaveReportSettings(w http.ResponseWriter, r *http.Request) {
+	var body store.ReportSettings
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if strings.TrimSpace(body.Template) == "" {
+		body.Template = defaultReportTemplate
+	}
+	body.UpdatedAt = protocol.NowMillis()
+	if err := s.st.SaveReportSettings(body); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) handleListReports(w http.ResponseWriter, r *http.Request) {
@@ -111,12 +251,50 @@ func (s *Server) handleSaveReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
+	existing, _ := s.st.GetReport(date)
 	rep := store.Report{Date: date, Markdown: body.Markdown, CreatedAt: protocol.NowMillis()}
+	if existing != nil {
+		rep.GeneratedBy = existing.GeneratedBy
+		rep.Model = existing.Model
+	}
 	if err := s.st.SaveReport(rep); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, rep)
+}
+
+// buildReportPrompt wraps the user's template and extra instructions around the
+// collected facts. All prompt wording lives here so nodes stay generic.
+func buildReportPrompt(date, template, extra, facts string) string {
+	if strings.TrimSpace(template) == "" {
+		template = defaultReportTemplate
+	}
+	template = strings.ReplaceAll(template, "{{date}}", date)
+	var b strings.Builder
+	b.WriteString("你是一名严谨的技术助理，负责把原始工作记录整理成中文工作日报。\n\n")
+	b.WriteString("要求：\n")
+	b.WriteString("- 只使用「原始记录」中的事实，不要编造项目、数字、文件名或结论；\n")
+	b.WriteString("- 没有信息的条目直接省略，不要写“无”或“待补充”；\n")
+	b.WriteString("- 直接输出 Markdown 正文，不要输出解释、前言或代码块围栏。\n\n")
+	fmt.Fprintf(&b, "日期：%s\n\n", date)
+	b.WriteString("请严格按下面的模板组织内容：\n\n")
+	b.WriteString(strings.TrimSpace(template))
+	if extra = strings.TrimSpace(extra); extra != "" {
+		b.WriteString("\n\n额外要求（优先满足）：\n")
+		b.WriteString(extra)
+	}
+	b.WriteString("\n\n原始记录：\n\n")
+	b.WriteString(limitText(facts, maxFactsChars))
+	return b.String()
+}
+
+func limitText(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "\n…（原始记录过长，已截断）"
 }
 
 func formatReport(date string, digests []protocol.DigestResult, warnings []string) string {

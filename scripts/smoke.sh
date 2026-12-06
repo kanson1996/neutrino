@@ -108,4 +108,20 @@ curl -fsS -b "$BASE/cookies" -H 'Content-Type: application/json' -d '{"date":"'"
   "http://127.0.0.1:$PORT/api/reports/generate" > "$BASE/report.json"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert d.get("markdown"), "empty report"' "$BASE/report.json"
 
+echo "== report via claude =="
+curl -fsS -b "$BASE/cookies" -H 'Content-Type: application/json' \
+  -d '{"date":"'"$TODAY"'","node":"'"$NODE"'","template":"# 日报 {{date}}","prompt":"简洁"}' \
+  "http://127.0.0.1:$PORT/api/reports/generate" > "$BASE/report-job.json"
+JOB=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("job_id",""))' "$BASE/report-job.json")
+[ -n "$JOB" ] || { echo "AI report was not queued" >&2; cat "$BASE/report-job.json" >&2; exit 1; }
+i=0
+while [ $i -lt 100 ]; do
+  curl -fsS -b "$BASE/cookies" "http://127.0.0.1:$PORT/api/reports/jobs/$JOB" > "$BASE/report-ai.json"
+  STATUS=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("status",""))' "$BASE/report-ai.json")
+  [ "$STATUS" = "done" ] && break
+  [ "$STATUS" = "error" ] && { echo "AI report failed: $(cat "$BASE/report-ai.json")" >&2; cat "$BASE/node.log" >&2; exit 1; }
+  i=$((i+1)); sleep 0.2
+done
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); r=d.get("report") or {}; assert r.get("markdown"), "empty AI report: %s" % d; assert r.get("generated_by"), "report did not record the node"' "$BASE/report-ai.json" || { echo "AI report failed" >&2; cat "$BASE/node.log" >&2; exit 1; }
+
 echo "OK: hub + node + fake claude + session + hook + report"

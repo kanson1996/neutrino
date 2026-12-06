@@ -120,3 +120,28 @@ func TestEnrollCodeAndPush(t *testing.T) {
 		t.Fatal("push subscription not deleted")
 	}
 }
+
+func TestReportSettings(t *testing.T) {
+	s := openTest(t)
+	got, err := s.GetReportSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Template != "" || got.NodeID != "" {
+		t.Fatalf("expected empty defaults, got %+v", got)
+	}
+	want := ReportSettings{Template: "# 日报", Prompt: "突出风险", NodeID: "n1", Model: "sonnet"}
+	if err := s.SaveReportSettings(want); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.GetReportSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Template != want.Template || got.Prompt != want.Prompt || got.NodeID != want.NodeID || got.Model != want.Model {
+		t.Fatalf("settings roundtrip failed: %+v", got)
+	}
+	if got.UpdatedAt == 0 {
+		t.Fatal("updated_at not set")
+	}
+}

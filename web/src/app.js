@@ -21,7 +21,7 @@ const STATUS = {
 const S = {
   me: null, config: null, summary: null, unread: 0,
   cleanup: null, poll: null, pollBusy: false, session: null,
-  terminal: null, reportRaw: "", pushEnabled: false,
+  terminal: null, reportRaw: "", reports: [], pushEnabled: false,
 };
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({
@@ -760,31 +760,103 @@ async function copyTarget(id) {
   } catch (_) { toast("复制失败，请手动选择"); }
 }
 
+function reportMetaLine(rep) {
+  if (!rep) return "";
+  if (rep.generated_by) return `由 ${esc(rep.generated_by)} 的 Claude 生成${rep.model ? ` · ${esc(rep.model)}` : ""}`;
+  return rep.markdown ? "事实草稿（未调用大模型）" : "";
+}
+
+function reportFormValues() {
+  return {
+    template: document.getElementById("report-template")?.value || "",
+    prompt: document.getElementById("report-prompt")?.value || "",
+    node_id: document.getElementById("report-node")?.value || "",
+    model: document.getElementById("report-model")?.value || "",
+  };
+}
+
+// AI reports run as a background job on the hub; poll until it settles so a
+// slow proxy or a screen lock cannot kill the request.
+async function waitReportJob(id, box) {
+  const started = Date.now();
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const job = await api(`/api/reports/jobs/${encodeURIComponent(id)}`);
+    if (job.status === "done" && job.report) return job.report;
+    if (job.status === "error") throw new Error(job.error || "生成失败");
+    if (Date.now() - started > 5 * 60 * 1000) throw new Error("生成超时，请稍后重试");
+    if (box) {
+      const secs = Math.round((Date.now() - started) / 1000);
+      box.innerHTML = `<div class="loading">Claude 正在按模板成稿…已等待 ${secs} 秒，通常需要 30–90 秒。</div>`;
+    }
+  }
+}
+
 async function renderReports() {
   let reports = [];
-  try { reports = (await api("/api/reports")).reports || []; } catch (_) {}
+  let settings = { template: "", prompt: "", node_id: "", model: "" };
+  await Promise.all([
+    api("/api/reports").then((d) => { reports = d.reports || []; }).catch(() => {}),
+    api("/api/reports/settings").then((d) => { settings = { ...settings, ...d }; }).catch(() => {}),
+  ]);
+  if (!S.summary) await loadSummary().catch(() => {});
+  S.reports = reports;
   const today = new Date().toLocaleDateString("sv-SE");
-  const selected = reports[0] || null;
+  const selected = reports.find((r) => r.date === S.reportDate) || reports[0] || null;
   S.reportRaw = selected?.markdown || "";
   S.reportDate = selected?.date || "";
+  const nodes = S.summary?.nodes || [];
+  const nodeOptions = [
+    `<option value="">不调用 Claude（只生成事实草稿）</option>`,
+    ...nodes.map((n) => `<option value="${esc(n.id)}" ${n.id === settings.node_id ? "selected" : ""}>${esc(n.name)}${n.online ? "" : "（离线）"}</option>`),
+  ].join("");
   const options = reports.map((r) => `<option value="${esc(r.date)}" ${r.date === selected?.date ? "selected" : ""}>${esc(r.date)}</option>`).join("");
   shell("reports", `
-    <div class="page-head"><div class="grow"><div class="eyebrow">跨机器</div><h1>日报</h1><p>node 本地提取事实，hub 汇总成稿。不调用大模型也能用。</p></div></div>
+    <div class="page-head"><div class="grow"><div class="eyebrow">跨机器</div><h1>日报</h1><p>先在机器上提取事实，再让任意一台机器的 Claude Code 按你的模板成稿。</p></div></div>
+    <details class="report-config" open>
+      <summary>生成设置 · 模板 / 消息 / 机器</summary>
+      <div class="form-row">
+        <div class="field"><label>用哪台机器上的 Claude Code</label>
+          <select id="report-node">${nodeOptions}</select>
+          <div class="hint">无工具模式运行，不写入会话记录；不选则只生成事实草稿。</div>
+        </div>
+        <div class="field"><label>模型</label>
+          <select id="report-model">
+            <option value="" ${settings.model ? "" : "selected"}>跟随机器配置</option>
+            <option value="sonnet" ${settings.model === "sonnet" ? "selected" : ""}>sonnet</option>
+            <option value="opus" ${settings.model === "opus" ? "selected" : ""}>opus</option>
+            <option value="haiku" ${settings.model === "haiku" ? "selected" : ""}>haiku</option>
+          </select>
+        </div>
+      </div>
+      <div class="field"><label>日报模板（Markdown，可用 {{date}}）</label>
+        <textarea class="report-editor" id="report-template" placeholder="# 工作日报 · {{date}}">${esc(settings.template || "")}</textarea>
+      </div>
+      <div class="field"><label>额外消息 / 要求（可选）</label>
+        <textarea id="report-prompt" placeholder="例如：按项目归类，突出风险和明天计划，语气简洁；不要出现“今天”。">${esc(settings.prompt || "")}</textarea>
+      </div>
+      <div class="copy-line"><button class="btn small ghost" data-action="reportSaveSettings">保存设置</button></div>
+    </details>
     <div class="report-toolbar">
       <input id="report-date" type="date" value="${esc(today)}">
       <button class="btn primary" data-action="reportGenerate">生成</button>
-      ${reports.length ? `<select id="report-select">${options}</select>` : ""}
+      <select id="report-select" ${reports.length ? "" : "disabled"}><option value="">${reports.length ? "" : "暂无历史日报"}</option>${options}</select>
       <span class="grow"></span>
-      ${selected ? `<button class="btn small" data-action="reportEdit">编辑</button><button class="btn small" data-action="reportDownload">下载 .md</button><button class="btn small" data-action="reportCopy">复制</button>` : ""}
+      <button class="btn small" data-action="reportEdit">编辑</button>
+      <button class="btn small" data-action="reportDownload">下载 .md</button>
+      <button class="btn small" data-action="reportCopy">复制</button>
     </div>
-    <div class="report" id="report-body">${selected ? md(selected.markdown) : `<div class="empty">还没有日报。选择一个日期，点生成。</div>`}</div>`);
+    <div class="report-meta small muted" id="report-meta">${reportMetaLine(selected)}</div>
+    <div class="report" id="report-body">${selected ? md(selected.markdown) : `<div class="empty">还没有日报。选好机器、调整模板，点生成。</div>`}</div>`);
   const sel = document.getElementById("report-select");
   if (sel) {
     sel.addEventListener("change", async () => {
-      const rep = reports.find((r) => r.date === sel.value);
+      const rep = (S.reports || []).find((r) => r.date === sel.value);
       if (!rep) return;
       S.reportRaw = rep.markdown;
       S.reportDate = rep.date;
+      const meta = document.getElementById("report-meta");
+      if (meta) meta.innerHTML = reportMetaLine(rep);
       document.getElementById("report-body").innerHTML = md(rep.markdown);
     });
   }
@@ -906,15 +978,47 @@ const ACTIONS = {
   },
   key: (el) => sendKey(el.dataset.key).catch((e) => toast(e.message)),
   approve: (el) => sendKey(el.dataset.key).catch((e) => toast(e.message)),
-  reportGenerate: async () => {
-    const date = document.getElementById("report-date")?.value || "";
+  reportGenerate: async (el) => {
+    const date = document.getElementById("report-date")?.value || new Date().toLocaleDateString("sv-SE");
+    const values = reportFormValues();
+    const box = document.getElementById("report-body");
+    const previous = box ? box.innerHTML : "";
+    if (el) el.disabled = true;
+    if (box) box.innerHTML = `<div class="loading">正在提取各机器的事实，并让 Claude 按模板成稿…通常需要 30–90 秒。</div>`;
     try {
-      await api("/api/reports/generate", { method: "POST", body: { date } });
-      toast("日报已生成");
-      await renderReports();
+      let rep = await api("/api/reports/generate", {
+        method: "POST",
+        body: { date, node: values.node_id, template: values.template, prompt: values.prompt, model: values.model },
+      });
+      if (rep.job_id) rep = await waitReportJob(rep.job_id, box);
+      S.reportRaw = rep.markdown || "";
+      S.reportDate = rep.date;
+      if (S.reports && !S.reports.some((r) => r.date === rep.date)) S.reports.unshift(rep);
+      if (box) box.innerHTML = md(rep.markdown);
+      const meta = document.getElementById("report-meta");
+      if (meta) meta.innerHTML = reportMetaLine(rep);
+      const sel = document.getElementById("report-select");
+      if (sel) {
+        if (![...sel.options].some((o) => o.value === rep.date)) sel.add(new Option(rep.date, rep.date), 0);
+        sel.value = rep.date;
+        sel.disabled = false;
+      }
+      toast(rep.generated_by ? `已由 ${rep.generated_by} 的 Claude 生成` : "已生成事实草稿");
+    } catch (e) {
+      if (box) box.innerHTML = `<div class="error-box">生成失败：${esc(e.message)}</div>` + previous;
+      toast("生成失败");
+    } finally {
+      if (el) el.disabled = false;
+    }
+  },
+  reportSaveSettings: async () => {
+    try {
+      await api("/api/reports/settings", { method: "PUT", body: reportFormValues() });
+      toast("设置已保存");
     } catch (e) { toast(e.message); }
   },
   reportCopy: async () => {
+    if (!S.reportRaw) { toast("先生成一份日报"); return; }
     try { await navigator.clipboard.writeText(S.reportRaw); toast("已复制 Markdown"); }
     catch (_) { toast("复制失败"); }
   },
@@ -933,7 +1037,7 @@ const ACTIONS = {
     } catch (e) { toast(e.message); }
   },
   reportDownload: () => {
-    if (!S.reportRaw) return;
+    if (!S.reportRaw) { toast("先生成一份日报"); return; }
     const blob = new Blob([S.reportRaw], { type: "text/markdown;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);

@@ -469,11 +469,36 @@ pre, code, kbd { font-family: var(--mono); }
 .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent-2); }
 .field .hint { margin-top: 5px; color: var(--muted-2); font-size: 11px; }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 560px) { .form-row { grid-template-columns: 1fr; } }
 .sheet-actions { display: flex; gap: 8px; margin-top: 16px; }
 .sheet-actions .btn { flex: 1; }
 
+.report-config {
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.report-config > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.report-config > summary::-webkit-details-marker { display: none; }
+.report-config > summary::before { content: "▸"; color: var(--accent); }
+.report-config[open] > summary::before { content: "▾"; }
+.report-config .field { margin: 12px 0 0; }
+.report-config .report-editor { min-height: 200px; margin-top: 6px; }
+
 .report-toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
 .report-toolbar input { width: 150px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); padding: 9px 10px; }
+.report-meta { margin: -4px 0 8px; min-height: 16px; }
 .report {
   padding: 18px;
   border: 1px solid var(--line);

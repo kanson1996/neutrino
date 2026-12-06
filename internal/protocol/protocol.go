@@ -130,6 +130,19 @@ type DigestParams struct {
 	To   string `json:"to"`
 }
 
+type ReportParams struct {
+	Prompt     string `json:"prompt"`
+	Model      string `json:"model,omitempty"`
+	TimeoutSec int    `json:"timeout_sec,omitempty"`
+}
+
+type ReportResult struct {
+	Markdown string `json:"markdown"`
+	NodeID   string `json:"node_id,omitempty"`
+	NodeName string `json:"node_name,omitempty"`
+	Model    string `json:"model,omitempty"`
+}
+
 type ToolFact struct {
 	Name string `json:"name"`
 	Info string `json:"info,omitempty"`
@@ -225,6 +238,7 @@ const (
 	MethodStop          = "stop"
 	MethodPane          = "pane"
 	MethodDigest        = "digest"
+	MethodReport        = "report"
 	MethodMetrics       = "metrics"
 	MethodPing          = "ping"
 )

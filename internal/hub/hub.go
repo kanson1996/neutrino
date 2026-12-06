@@ -35,6 +35,7 @@ type Server struct {
 	publicURL    string
 	limiter      *loginLimiter
 	streams      *streamRegistry
+	jobs         *reportJobs
 }
 
 func New(cfg *config.HubConfig) (*Server, error) {
@@ -56,6 +57,7 @@ func New(cfg *config.HubConfig) (*Server, error) {
 		publicURL:    strings.TrimRight(cfg.PublicURL, "/"),
 		limiter:      newLoginLimiter(),
 		streams:      newStreamRegistry(),
+		jobs:         newReportJobs(),
 	}
 	s.push = NewPusher(cfg, st)
 	s.reg.SetHandlers(s.handleNodeEvent, s.handleNodeTerminal, s.handleNodeHello)
@@ -88,6 +90,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/inbox", s.auth(s.handleInbox))
 	mux.HandleFunc("POST /api/inbox/{id}/read", s.auth(s.handleReadNotification))
 	mux.HandleFunc("POST /api/reports/generate", s.auth(s.handleGenerateReport))
+	mux.HandleFunc("GET /api/reports/jobs/{id}", s.auth(s.handleReportJob))
+	mux.HandleFunc("GET /api/reports/settings", s.auth(s.handleGetReportSettings))
+	mux.HandleFunc("PUT /api/reports/settings", s.auth(s.handleSaveReportSettings))
 	mux.HandleFunc("GET /api/reports", s.auth(s.handleListReports))
 	mux.HandleFunc("GET /api/reports/{date}", s.auth(s.handleGetReport))
 	mux.HandleFunc("PUT /api/reports/{date}", s.auth(s.handleSaveReport))

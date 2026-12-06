@@ -287,6 +287,11 @@ func (n *Node) handleRequest(ctx context.Context, hc *hubConn, env *protocol.Env
 		if err = json.Unmarshal(env.Params, &p); err == nil {
 			result, err = n.mgr.Digest(p)
 		}
+	case protocol.MethodReport:
+		var p protocol.ReportParams
+		if err = json.Unmarshal(env.Params, &p); err == nil {
+			result, err = n.mgr.Report(p)
+		}
 	case protocol.MethodMetrics:
 		result = n.metrics()
 	case protocol.MethodPing:

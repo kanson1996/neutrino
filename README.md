@@ -43,10 +43,10 @@ tmux + 原生 claude    ...
 - 原生 `claude --session-id` + tmux 运行；终端 PTY 实时流；快捷按键。
 - 聊天视图（Markdown、工具调用、思考折叠、轮询刷新）、原始终端切换。
 - Claude Code hooks：等待确认 / 完成 / 会话开始结束；终端屏幕选项解析成按钮，永不自动批准。
-- 跨机器日报：本地提取事实、生成可编辑 Markdown、复制；不含 AI 润色。
+- 跨机器日报：本地提取事实；可选用任意在线机器的 Claude Code，按自定义模板 + 消息成稿，可编辑、复制、下载。
 - 安装脚本、systemd user service、`neu doctor`、内置 autocert（可选）。
 
-**尚未实现（见路线图）**：AI 日报润色、定时日报、纳管 `claude agents` 后台会话、设备管理页、结构化审计、图片/视频产物预览、多用户/团队共享。
+**尚未实现（见路线图）**：定时日报、纳管 `claude agents` 后台会话、设备管理页、结构化审计、图片/视频产物预览、多用户/团队共享。
 
 ## 快速开始（本机）
 
@@ -167,7 +167,12 @@ hub 配置包含 Argon2id 管理员哈希、cookie secret、VAPID 密钥；node 
 
 ## 日报
 
-「日报」页选择日期生成。node 从 transcript 中提取用户需求、Claude 总结、改动文件、关键命令、错误和 git 信息，hub 汇总成 Markdown。**不调用 LLM**，可编辑、复制。AI 润色和定时生成尚未实现。
+「日报」页分两步：
+
+1. **提取事实**：每台 node 从 transcript 中提取用户需求、Claude 总结、改动文件、关键命令、错误和 git 信息；
+2. **成稿（可选）**：在「生成设置」里选择任意一台在线机器，使用它上面的 Claude Code 按你的 Markdown 模板和额外消息生成日报；不选机器则只输出事实草稿。
+
+模板、额外消息、所用机器和模型会保存在 hub 上，下次打开自动带出。Claude 以 `claude -p --safe-mode --tools "" --no-session-persistence` 运行：不加载 CLAUDE.md/skills/hooks、不执行工具、不写入会话记录，因此不会出现在会话列表，也不会触发通知或污染第二天的日报。生成结果可编辑、复制、下载。定时生成尚未实现。
 
 ## 测试
 
@@ -228,7 +233,7 @@ scripts/                  构建与图标脚本
 - 单用户；多用户/团队版未实现（每人一套实例即可）。
 - 会话列表和历史来自原生 transcript；不是 neutrino 启动、也不在 tmux 里的交互式会话，只能读取和收通知，不能远程接管。
 - 聊天刷新是 2 秒轮询，不是完整的事件推送；终端是实时 WebSocket。
-- 日报 AI 润色、定时生成、`claude agents` 后台会话纳管尚未实现。
+- 日报定时生成、`claude agents` 后台会话纳管尚未实现。
 - 结构化审计、设备管理页、产物预览尚未实现。
 - `install.sh` 默认下载 hub 当前平台二进制；跨架构请用 `make dist` 并提供对应文件。
 - Windows node 未支持；Linux 和 macOS 可用。

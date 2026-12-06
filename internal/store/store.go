@@ -21,6 +21,7 @@ var (
 	bucketPush          = []byte("push_subs")
 	bucketReports       = []byte("reports")
 	bucketCodes         = []byte("enroll_codes")
+	bucketSettings      = []byte("settings")
 )
 
 type NodeRecord struct {
@@ -48,6 +49,18 @@ type Report struct {
 	Date      string `json:"date"`
 	Markdown  string `json:"markdown"`
 	CreatedAt int64  `json:"created_at"`
+	// GeneratedBy is the node name/id whose Claude wrote the report; empty for
+	// the facts-only draft.
+	GeneratedBy string `json:"generated_by,omitempty"`
+	Model       string `json:"model,omitempty"`
+}
+
+type ReportSettings struct {
+	Template  string `json:"template"`
+	Prompt    string `json:"prompt"`
+	NodeID    string `json:"node_id"`
+	Model     string `json:"model,omitempty"`
+	UpdatedAt int64  `json:"updated_at"`
 }
 
 type Store struct {
@@ -63,7 +76,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range [][]byte{bucketNodes, bucketSessions, bucketNotifications, bucketPush, bucketReports, bucketCodes} {
+		for _, name := range [][]byte{bucketNodes, bucketSessions, bucketNotifications, bucketPush, bucketReports, bucketCodes, bucketSettings} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return err
 			}
@@ -332,6 +345,21 @@ func (s *Store) ListReports(limit int) ([]Report, error) {
 		return nil
 	})
 	return out, err
+}
+
+func (s *Store) SaveReportSettings(rs ReportSettings) error {
+	if rs.UpdatedAt == 0 {
+		rs.UpdatedAt = protocol.NowMillis()
+	}
+	return s.put(bucketSettings, []byte("report"), rs)
+}
+
+func (s *Store) GetReportSettings() (ReportSettings, error) {
+	var rs ReportSettings
+	if _, err := s.get(bucketSettings, []byte("report"), &rs); err != nil {
+		return ReportSettings{}, err
+	}
+	return rs, nil
 }
 
 func (s *Store) SaveEnrollCode(codeHash string, expiry time.Time) error {
