@@ -106,9 +106,13 @@ func (s *Server) handleNodeHello(nodeID string, hello protocol.NodeHello) {
 	node.OS = hello.OS
 	node.Arch = hello.Arch
 	node.Version = hello.Version
+	node.AutoUpdate = hello.AutoUpdate
 	node.Metrics = hello.Metrics
 	node.LastSeen = protocol.NowMillis()
 	_ = s.st.PutNode(node)
+	if hello.AutoUpdate {
+		go s.pushNodeUpdate(nodeID, hello)
+	}
 }
 
 func (s *Server) handleNodeEvent(nodeID string, env *protocol.Envelope) {
@@ -146,10 +150,12 @@ func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 set -eu
 HUB='%s'
 CODE=''
+AUTO=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --code) CODE="${2:-}"; shift 2 ;;
     --hub) HUB="${2:-}"; shift 2 ;;
+    --auto-update) AUTO=1; shift ;;
     *) shift ;;
   esac
 done
@@ -175,7 +181,11 @@ if ! "$BIN" version >/dev/null 2>&1; then
   echo "the downloaded binary cannot run on this machine ($OS/$ARCH)." >&2
   exit 1
 fi
-"$BIN" node join --hub "$HUB" --code "$CODE" --name "$(hostname)"
+if [ "$AUTO" = "1" ]; then
+  "$BIN" node join --hub "$HUB" --code "$CODE" --name "$(hostname)" --auto-update
+else
+  "$BIN" node join --hub "$HUB" --code "$CODE" --name "$(hostname)"
+fi
 "$BIN" hooks install --settings "$HOME/.claude/settings.json" --config "$HOME/.config/neutrino/node.json" || true
 echo
 echo "installed: $BIN"

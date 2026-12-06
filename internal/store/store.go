@@ -25,16 +25,17 @@ var (
 )
 
 type NodeRecord struct {
-	ID        string           `json:"id"`
-	Name      string           `json:"name"`
-	Hostname  string           `json:"hostname"`
-	OS        string           `json:"os"`
-	Arch      string           `json:"arch"`
-	Version   string           `json:"version"`
-	TokenHash string           `json:"token_hash"`
-	LastSeen  int64            `json:"last_seen"`
-	Metrics   protocol.Metrics `json:"metrics"`
-	CreatedAt int64            `json:"created_at"`
+	ID         string           `json:"id"`
+	Name       string           `json:"name"`
+	Hostname   string           `json:"hostname"`
+	OS         string           `json:"os"`
+	Arch       string           `json:"arch"`
+	Version    string           `json:"version"`
+	AutoUpdate bool             `json:"auto_update,omitempty"`
+	TokenHash  string           `json:"token_hash"`
+	LastSeen   int64            `json:"last_seen"`
+	Metrics    protocol.Metrics `json:"metrics"`
+	CreatedAt  int64            `json:"created_at"`
 }
 
 type PushSubscription struct {

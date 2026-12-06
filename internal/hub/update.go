@@ -1,0 +1,261 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+	"os"
+	"runtime"
+	"sync"
+	"time"
+
+	"neutrino/internal/protocol"
+	"neutrino/internal/update"
+)
+
+const (
+	updateCacheTTL = 30 * time.Minute
+	updatePushTTL  = 10 * time.Minute
+)
+
+type updateState struct {
+	mu      sync.Mutex
+	latest  update.Status
+	err     string
+	checked time.Time
+	pushed  map[string]time.Time
+}
+
+func newUpdateState() *updateState {
+	return &updateState{pushed: map[string]time.Time{}}
+}
+
+// status returns the cached release status, refreshing it at most every
+// updateCacheTTL (or immediately when force is set).
+func (u *updateState) status(ctx context.Context, force bool) (update.Status, error) {
+	// Hold the lock across the network call: a self-hosted hub may see many
+	// node heartbeats and must not stampede the GitHub API.
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !force && !u.checked.IsZero() && time.Since(u.checked) < updateCacheTTL {
+		if u.err != "" {
+			return u.latest, errString(u.err)
+		}
+		return u.latest, nil
+	}
+
+	client := update.NewClient("")
+	st, err := client.Check(ctx, protocol.Version, protocol.Commit, runtime.GOOS, runtime.GOARCH)
+	if st.CheckedAt.IsZero() {
+		st = update.Status{Current: protocol.Version, Commit: protocol.Commit, CheckedAt: time.Now()}
+	}
+	u.latest = st
+	u.checked = time.Now()
+	if err != nil {
+		u.err = err.Error()
+	} else {
+		u.err = ""
+	}
+	return st, err
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }
+
+// markPushed throttles auto-upgrade announcements per node.
+func (u *updateState) markPushed(nodeID string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	now := time.Now()
+	if now.Sub(u.pushed[nodeID]) < updatePushTTL {
+		return false
+	}
+	u.pushed[nodeID] = now
+	return true
+}
+
+type nodeUpdate struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+	Online   bool   `json:"online"`
+	Auto     bool   `json:"auto_update"`
+	Update   bool   `json:"update_available"`
+	Carried  bool   `json:"binary_available"`
+	LastSeen int64  `json:"last_seen"`
+}
+
+func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	force := r.URL.Query().Get("refresh") == "1"
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	st, err := s.updates.status(ctx, force)
+	records, _ := s.st.ListNodes()
+	nodes := make([]nodeUpdate, 0, len(records))
+	for _, rec := range records {
+		nodes = append(nodes, nodeUpdate{
+			ID: rec.ID, Name: rec.Name, Version: rec.Version, OS: rec.OS, Arch: rec.Arch,
+			Online: s.reg.Online(rec.ID), Auto: rec.AutoUpdate,
+			Update:   st.Latest != "" && update.Newer(st.Latest, rec.Version),
+			Carried:  s.carriesBinary(rec.OS, rec.Arch),
+			LastSeen: rec.LastSeen,
+		})
+	}
+	resp := map[string]any{"hub": st, "nodes": nodes, "repo": update.Repo()}
+	if err != nil {
+		resp["error"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Force bool `json:"force"`
+	}
+	_ = decodeJSON(r, &body)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	st, err := s.updates.status(ctx, true)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if update.IsDev(st.Current) && !body.Force {
+		writeError(w, http.StatusBadRequest, "当前是开发构建（"+st.Current+"），不自动覆盖；确实要升级请使用 force")
+		return
+	}
+	if !st.Available && !body.Force {
+		writeError(w, http.StatusBadRequest, "已经是最新版本 "+update.DisplayVersion(st.Latest))
+		return
+	}
+	client := update.NewClient("")
+	uctx, ucancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer ucancel()
+	done, err := client.SelfUpdate(uctx, protocol.Version, protocol.Commit, body.Force)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "升级失败："+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "version": done.Latest, "previous": protocol.Version, "restarting": true,
+	})
+	// Let the response flush, then replace this process with the new binary.
+	time.AfterFunc(700*time.Millisecond, func() {
+		if err := update.ReExec(); err != nil {
+			log.Printf("hub self-upgrade: re-exec failed, restart manually: %v", err)
+		}
+	})
+}
+
+func (s *Server) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
+	nodeID := r.PathValue("id")
+	rec, err := s.st.GetNode(nodeID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "unknown node")
+		return
+	}
+	if !s.reg.Online(nodeID) {
+		writeError(w, http.StatusBadGateway, rec.Name+" 离线，无法升级")
+		return
+	}
+	var body struct {
+		Force bool `json:"force"`
+	}
+	_ = decodeJSON(r, &body)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	st, err := s.updates.status(ctx, false)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if update.IsDev(st.Latest) {
+		writeError(w, http.StatusBadRequest, "还没有可用的正式版本")
+		return
+	}
+	if !update.Newer(st.Latest, rec.Version) && !body.Force {
+		writeError(w, http.StatusBadRequest, rec.Name+" 已经是最新版本 "+update.DisplayVersion(rec.Version))
+		return
+	}
+	if !s.carriesBinary(rec.OS, rec.Arch) {
+		writeError(w, http.StatusBadRequest, "hub 没有内置 "+rec.OS+"/"+rec.Arch+" 的二进制，请在构建机执行 make dist 并放到 hub 数据目录的 dist/ 后重试")
+		return
+	}
+	var res protocol.UpgradeResult
+	callCtx, ccancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer ccancel()
+	if err := s.reg.Call(callCtx, nodeID, protocol.MethodUpgrade, "", protocol.UpgradeParams{Version: st.Latest}, &res); err != nil {
+		writeError(w, http.StatusBadGateway, rec.Name+" 升级失败："+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node": rec.Name, "version": update.DisplayVersion(st.Latest)})
+}
+
+// pushNodeUpdate tells an auto-update node that a newer binary is available.
+func (s *Server) pushNodeUpdate(nodeID string, hello protocol.NodeHello) {
+	if update.Disabled() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	st, err := s.updates.status(ctx, false)
+	if err != nil || update.IsDev(st.Latest) || !update.Newer(st.Latest, hello.Version) {
+		return
+	}
+	if !s.updates.markPushed(nodeID) {
+		return
+	}
+	raw, _ := json.Marshal(protocol.UpgradeParams{Version: st.Latest})
+	if err := s.reg.Send(nodeID, &protocol.Envelope{Type: "update", Data: raw}); err != nil {
+		log.Printf("push node update: %v", err)
+	}
+}
+
+// updateLoop checks for new releases in the background so the UI and
+// auto-update nodes see them without waiting for someone to open settings.
+func (s *Server) updateLoop(ctx context.Context) {
+	if update.Disabled() {
+		return
+	}
+	// Give startup and the first node connections priority.
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(30 * time.Second):
+	}
+	interval := 6 * time.Hour
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			if _, err := s.updates.status(cctx, true); err != nil {
+				log.Printf("update check: %v", err)
+			}
+			cancel()
+			timer.Reset(interval)
+		}
+	}
+}
+
+// carriesBinary reports whether this hub can serve a node build for the pair.
+func (s *Server) carriesBinary(goos, goarch string) bool {
+	if goos == "" || goarch == "" {
+		return false
+	}
+	if goos == runtime.GOOS && goarch == runtime.GOARCH {
+		return true
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	return s.findDistBinary(goos, goarch, exe) != ""
+}

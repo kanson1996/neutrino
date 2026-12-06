@@ -17,7 +17,11 @@ import (
 
 // fakeNode connects a stub node that answers digest and report RPCs. It returns
 // the node id and a getter for the last report prompt.
-func fakeNode(t *testing.T, ts *httptest.Server, client *http.Client) (string, func() string) {
+func fakeNode(t *testing.T, ts *httptest.Server, client *http.Client, version string) (string, func() string) {
+	t.Helper()
+	if version == "" {
+		version = "test"
+	}
 	t.Helper()
 	resp, err := client.Post(ts.URL+"/api/enroll-codes", "application/json", strings.NewReader(`{}`))
 	if err != nil {
@@ -31,7 +35,7 @@ func fakeNode(t *testing.T, ts *httptest.Server, client *http.Client) (string, f
 	}
 	resp.Body.Close()
 	body, _ := json.Marshal(protocol.EnrollRequest{
-		Code: code.Code, Name: "report-node", Hostname: "host", OS: "linux", Arch: "amd64", Version: "test",
+		Code: code.Code, Name: "report-node", Hostname: "host", OS: "linux", Arch: "amd64", Version: version,
 	})
 	resp, err = http.Post(ts.URL+"/api/enroll", "application/json", strings.NewReader(string(body)))
 	if err != nil {
@@ -64,7 +68,7 @@ func fakeNode(t *testing.T, ts *httptest.Server, client *http.Client) (string, f
 		_ = ws.Write(ctx, websocket.MessageText, b)
 	}
 	hello, _ := json.Marshal(protocol.NodeHello{
-		NodeID: er.NodeID, Name: "report-node", Hostname: "host", OS: "linux", Arch: "amd64", Version: "test",
+		NodeID: er.NodeID, Name: "report-node", Hostname: "host", OS: "linux", Arch: "amd64", Version: version,
 	})
 	send(protocol.Envelope{Type: "hello", Data: hello})
 	go func() {
@@ -95,6 +99,10 @@ func fakeNode(t *testing.T, ts *httptest.Server, client *http.Client) (string, f
 				lastPrompt = p.Prompt
 				promptMu.Unlock()
 				result = protocol.ReportResult{Markdown: "# 工作日报\n\n- 完成修复导出权限", NodeID: er.NodeID, NodeName: "report-node", Model: p.Model}
+			case protocol.MethodUpgrade:
+				var p protocol.UpgradeParams
+				_ = json.Unmarshal(env.Params, &p)
+				result = protocol.UpgradeResult{Version: p.Version}
 			default:
 				result = map[string]any{}
 			}
@@ -113,7 +121,7 @@ func fakeNode(t *testing.T, ts *httptest.Server, client *http.Client) (string, f
 func TestGenerateReportWithNode(t *testing.T) {
 	_, ts, client := testServer(t)
 	login(t, ts, client)
-	nodeID, lastPrompt := fakeNode(t, ts, client)
+	nodeID, lastPrompt := fakeNode(t, ts, client, "test")
 
 	body := `{"date":"2026-12-05","node":"` + nodeID + `","template":"# 工作日报 · {{date}}\n\n## 今日概览\n- ","prompt":"突出风险"}`
 	resp, err := client.Post(ts.URL+"/api/reports/generate", "application/json", strings.NewReader(body))
@@ -203,7 +211,7 @@ func TestGenerateReportWithNode(t *testing.T) {
 func TestGenerateFactsOnlyReport(t *testing.T) {
 	_, ts, client := testServer(t)
 	login(t, ts, client)
-	fakeNode(t, ts, client)
+	fakeNode(t, ts, client, "test")
 
 	resp, err := client.Post(ts.URL+"/api/reports/generate", "application/json", strings.NewReader(`{"date":"2026-12-05","node":""}`))
 	if err != nil {

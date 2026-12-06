@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -36,6 +37,8 @@ type Node struct {
 
 	termMu    sync.Mutex
 	terminals map[string]*Terminal
+
+	upgrading atomic.Bool
 }
 
 type hubConn struct {
@@ -190,7 +193,8 @@ func (n *Node) runHub(ctx context.Context) error {
 	metrics := n.metrics()
 	hello := protocol.NodeHello{
 		NodeID: n.cfg.NodeID, Name: n.cfg.Name, Hostname: metrics.Hostname,
-		OS: metrics.OS, Arch: metrics.Arch, Version: protocol.Version, Metrics: metrics,
+		OS: metrics.OS, Arch: metrics.Arch, Version: protocol.Version,
+		AutoUpdate: n.cfg.AutoUpdate, Metrics: metrics,
 	}
 	raw, _ := json.Marshal(hello)
 	if err := hc.write(ctx, &protocol.Envelope{Type: "hello", Data: raw}); err != nil {
@@ -221,6 +225,8 @@ func (n *Node) runHub(ctx context.Context) error {
 			n.withTerminal(env.Stream, func(t *Terminal) { t.Resize(env.Cols, env.Rows) })
 		case "terminal_close":
 			n.closeTerminal(env.Stream)
+		case "update":
+			n.handleUpdatePush(&env)
 		}
 	}
 }
@@ -291,6 +297,11 @@ func (n *Node) handleRequest(ctx context.Context, hc *hubConn, env *protocol.Env
 		var p protocol.ReportParams
 		if err = json.Unmarshal(env.Params, &p); err == nil {
 			result, err = n.mgr.Report(p)
+		}
+	case protocol.MethodUpgrade:
+		var p protocol.UpgradeParams
+		if err = json.Unmarshal(env.Params, &p); err == nil {
+			result, err = n.Upgrade(p)
 		}
 	case protocol.MethodMetrics:
 		result = n.metrics()

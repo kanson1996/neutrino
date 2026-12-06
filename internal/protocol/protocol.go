@@ -5,7 +5,12 @@ import (
 	"time"
 )
 
-const Version = "0.1.0"
+// Version and Commit are set at build time via -ldflags. Release binaries get
+// the git tag (e.g. v0.2.0); plain `go build` stays "dev".
+var (
+	Version = "dev"
+	Commit  = ""
+)
 
 const (
 	StatusRunning  = "running"
@@ -36,13 +41,14 @@ type Metrics struct {
 }
 
 type NodeHello struct {
-	NodeID   string  `json:"node_id"`
-	Name     string  `json:"name"`
-	Hostname string  `json:"hostname"`
-	OS       string  `json:"os"`
-	Arch     string  `json:"arch"`
-	Version  string  `json:"version"`
-	Metrics  Metrics `json:"metrics"`
+	NodeID     string  `json:"node_id"`
+	Name       string  `json:"name"`
+	Hostname   string  `json:"hostname"`
+	OS         string  `json:"os"`
+	Arch       string  `json:"arch"`
+	Version    string  `json:"version"`
+	AutoUpdate bool    `json:"auto_update,omitempty"`
+	Metrics    Metrics `json:"metrics"`
 }
 
 type SessionInfo struct {
@@ -143,6 +149,14 @@ type ReportResult struct {
 	Model    string `json:"model,omitempty"`
 }
 
+type UpgradeParams struct {
+	Version string `json:"version,omitempty"`
+}
+
+type UpgradeResult struct {
+	Version string `json:"version"`
+}
+
 type ToolFact struct {
 	Name string `json:"name"`
 	Info string `json:"info,omitempty"`
@@ -239,6 +253,7 @@ const (
 	MethodPane          = "pane"
 	MethodDigest        = "digest"
 	MethodReport        = "report"
+	MethodUpgrade       = "upgrade"
 	MethodMetrics       = "metrics"
 	MethodPing          = "ping"
 )

@@ -36,6 +36,7 @@ type Server struct {
 	limiter      *loginLimiter
 	streams      *streamRegistry
 	jobs         *reportJobs
+	updates      *updateState
 }
 
 func New(cfg *config.HubConfig) (*Server, error) {
@@ -58,6 +59,7 @@ func New(cfg *config.HubConfig) (*Server, error) {
 		limiter:      newLoginLimiter(),
 		streams:      newStreamRegistry(),
 		jobs:         newReportJobs(),
+		updates:      newUpdateState(),
 	}
 	s.push = NewPusher(cfg, st)
 	s.reg.SetHandlers(s.handleNodeEvent, s.handleNodeTerminal, s.handleNodeHello)
@@ -71,7 +73,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": protocol.Version})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": protocol.Version, "commit": protocol.Commit})
 	})
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/logout", s.auth(s.handleLogout))
@@ -93,6 +95,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/reports/jobs/{id}", s.auth(s.handleReportJob))
 	mux.HandleFunc("GET /api/reports/settings", s.auth(s.handleGetReportSettings))
 	mux.HandleFunc("PUT /api/reports/settings", s.auth(s.handleSaveReportSettings))
+	mux.HandleFunc("GET /api/update", s.auth(s.handleUpdateStatus))
+	mux.HandleFunc("POST /api/update/apply", s.auth(s.handleUpdateApply))
+	mux.HandleFunc("POST /api/nodes/{id}/update", s.auth(s.handleNodeUpdate))
 	mux.HandleFunc("GET /api/reports", s.auth(s.handleListReports))
 	mux.HandleFunc("GET /api/reports/{date}", s.auth(s.handleGetReport))
 	mux.HandleFunc("PUT /api/reports/{date}", s.auth(s.handleSaveReport))
@@ -128,6 +133,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 
 func (s *Server) Run(ctx context.Context) error {
 	handler := s.Handler()
+	go s.updateLoop(ctx)
 	if s.cfg.Domain == "" {
 		srv := &http.Server{Addr: s.cfg.Listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 		go func() {

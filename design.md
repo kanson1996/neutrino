@@ -438,6 +438,15 @@ Claude Code hook
 - 版本协商：`hello` 带 `protocol` 与 `claude_version`；不兼容时明确提示而不是静默错乱。
 - 所有时间用 UTC 毫秒；展示按浏览器时区。
 
+### 7.9.1 版本与升级
+
+- 单一版本号来自 git tag，构建期 `-ldflags -X neutrino/internal/protocol.Version=...`；未打 tag 的本地构建为 `dev`，不静默覆盖。`Commit` 一并注入，`neu version` / `doctor` / hub `/healthz` 都带。
+- 发版流水线：push `v*` tag → GitHub Actions 构建 `dist/neu-<os>-<arch>` + `checksums.txt` → Release。hub 的 `update` 包查 Releases API、做 semver 比较、下载并按 `checksums.txt` 校验 sha256、运行新二进制确认版本后原子替换（保留 `.old`）。
+- hub 升级：PWA 触发后在后台下载替换，响应写完再 `syscall.Exec` 原地重启；进程内任务会中断，页面自动重连。
+- node 升级：hub 从自身 `dist/` 或数据目录 `dist/` 提供目标平台二进制（复用 `/download/neu`），通过 `MethodUpgrade` 让 node 下载、校验、替换并 re-exec。同样保留 tmux 会话。
+- 自动升级：node 在 `hello` 中带 `auto_update`；hub 命中新版本时推送 `update` 事件（按节点 10 分钟节流），node 后台完成升级。hub 启动 30 秒后后台检查，之后每 6 小时刷新，检测结果缓存 30 分钟，避免频繁打 GitHub API；`NEUTRINO_UPDATE_API` / `NEUTRINO_UPDATE_REPO` 可指向镜像，`NEUTRINO_DISABLE_UPDATE_CHECK=1` 关闭。
+- 兼容：老 node 不认识 `upgrade` 方法会返回 unknown method，hub 显示错误而不影响其他功能。
+
 ### 7.10 技术栈
 
 | 层 | 选型 | 理由 |
@@ -450,7 +459,7 @@ Claude Code hook
 | 部署 | systemd user + `loginctl enable-linger`（Linux），launchd（macOS），内置 autocert（默认） | 单二进制；退出 SSH 后 node 仍在线；已有反代时 Caddy/Nginx 可选 |
 | 测试 | `fake-claude` 桩、黄金 JSONL、Playwright、Docker 集成 | 不依赖真实模型也能回归 |
 
-依赖口径：**运行时零外部依赖**；构建期需要 Go 工具链和 Node（只用于打包前端，产物 embed 进二进制）。`CGO_ENABLED=0 go build -trimpath -ldflags="-s -w"` 产出静态单文件，覆盖 linux/amd64、linux/arm64、darwin/arm64。前端资源全部 embed，运行时**不请求任何第三方域名**。
+依赖口径：**运行时零外部依赖**；构建期需要 Go 工具链和 Node（只用于打包前端，产物 embed 进二进制）。`CGO_ENABLED=0 go build -trimpath -ldflags="-s -w"` 产出静态单文件，覆盖 linux/amd64、linux/arm64、darwin/arm64。前端资源全部 embed；运行时唯一的第三方请求是**可关闭**的 GitHub Releases 更新检查（`NEUTRINO_DISABLE_UPDATE_CHECK=1` 关闭），以及升级时显式下载二进制。
 
 #### 7.10.1 为什么是 Go，而不是 Rust
 

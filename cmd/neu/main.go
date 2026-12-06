@@ -25,6 +25,7 @@ import (
 	"neutrino/internal/hub"
 	"neutrino/internal/node"
 	"neutrino/internal/protocol"
+	upd "neutrino/internal/update"
 )
 
 func main() {
@@ -48,8 +49,10 @@ func main() {
 		err = attachCmd(os.Args[2:])
 	case "doctor":
 		err = doctorCmd(os.Args[2:])
+	case "update":
+		err = updateCmd(os.Args[2:])
 	case "version", "--version", "-v":
-		fmt.Printf("neutrino %s (%s/%s)\n", protocol.Version, runtime.GOOS, runtime.GOARCH)
+		fmt.Println(versionLine())
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -75,8 +78,66 @@ usage:
   neu status       [--config PATH]
   neu attach <id>  [--config PATH]
   neu doctor       [--config PATH]
+  neu update       [--check] [--force] [--repo OWNER/NAME]
   neu version
 `)
+}
+
+func versionLine() string {
+	line := "neutrino " + protocol.Version
+	if protocol.Commit != "" {
+		line += " (" + protocol.Commit + ")"
+	}
+	return line + " " + runtime.GOOS + "/" + runtime.GOARCH
+}
+
+func updateCmd(args []string) error {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	check := fs.Bool("check", false, "only check for a newer release")
+	force := fs.Bool("force", false, "install the latest release even for dev or same version")
+	repo := fs.String("repo", upd.Repo(), "GitHub releases repository (owner/name)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	client := upd.NewClient(*repo)
+	fmt.Println("当前版本:", versionLine())
+
+	if *check {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		st, err := client.Check(ctx, protocol.Version, protocol.Commit, runtime.GOOS, runtime.GOARCH)
+		if st.Latest != "" {
+			fmt.Println("最新版本:", upd.DisplayVersion(st.Latest), st.PublishedAt.Local().Format("2006-01-02"))
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case st.Available:
+			fmt.Printf("可升级：%s -> %s\n", upd.DisplayVersion(st.Current), st.Latest)
+			if st.URL != "" {
+				fmt.Println("发布说明:", st.URL)
+			}
+		case st.Dev:
+			fmt.Println("这是开发构建（dev），不会自动覆盖；需要时用 --force")
+		default:
+			fmt.Println("已经是最新版本")
+		}
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	done, err := client.SelfUpdate(ctx, protocol.Version, protocol.Commit, *force)
+	if done.Latest != "" {
+		fmt.Println("最新版本:", upd.DisplayVersion(done.Latest))
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Printf("已升级：%s -> %s（旧版本备份为 <exe>.old）\n", upd.DisplayVersion(done.Current), upd.DisplayVersion(done.Latest))
+	fmt.Println("重启服务后生效：systemctl --user restart neu-node，或重启 hub 进程")
+	return nil
 }
 
 func configFlag(fs *flag.FlagSet, def string) *string {
@@ -257,6 +318,7 @@ func nodeJoin(args []string) error {
 	tmuxBin := fs.String("tmux-bin", "tmux", "tmux binary")
 	hookListen := fs.String("hook-listen", "", "local hook listen address (default: unix socket in data dir)")
 	roots := fs.String("roots", "", "comma-separated allowed project roots (default: home)")
+	autoUpdate := fs.Bool("auto-update", false, "upgrade this node automatically when the hub has a newer release")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -315,7 +377,7 @@ func nodeJoin(args []string) error {
 		HubURL: strings.TrimRight(*hubURL, "/"), NodeID: er.NodeID, Token: er.Token,
 		Name: nodeName, DataDir: *dataDir, ClaudeBin: *claudeBin, ClaudeDir: *claudeDir,
 		TmuxBin: *tmuxBin, HookListen: *hookListen, HookToken: auth.RandomToken(24),
-		AllowedRoots: allowed,
+		AllowedRoots: allowed, AutoUpdate: *autoUpdate,
 	}
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return err

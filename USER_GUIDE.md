@@ -231,7 +231,17 @@ neutrino 使用 xterm.js 和 `TERM=xterm-256color`。如果程序依赖特定终
 - 原始终端：完整键盘可用；手机用下方快捷键盘。
 - 浏览器：`Cmd/Ctrl + K` 暂未实现；请用「会话」页查看全部。
 
-## 12. 版本与限制
+## 12. 升级与发版
+
+- **检查新版本**：hub 每 6 小时后台检查一次，也可以在 PWA「我的 → 版本与升级」手动刷新，或运行 `neu update --check`。
+- **升级 hub**：PWA 里点「升级并重启」，hub 会下载新版本、校验、原地替换并自动重启；也可以 `neu update` 后手动重启服务。
+- **升级 node**：在「版本与升级」里点对应机器的「升级」，node 从 hub 下载对应平台的二进制并自动重启，tmux 里的会话不受影响。
+- **自动升级**：接入 node 时加 `--auto-update`（或 `node.json` 里 `"auto_update": true`）。hub 检测到新版后会在 node 上线时自动推送并升级；hub 自身不会静默替换 dev 构建。
+- **离线环境**：设 `NEUTRINO_DISABLE_UPDATE_CHECK=1` 关闭远程检查，用 `make dist` 生成二进制后手动分发。
+
+发版：`git tag v0.2.0 && git push origin v0.2.0`，GitHub Actions 会构建全平台二进制并创建 Release。
+
+## 13. 版本与限制
 
 当前为 MVP：
 
@@ -239,6 +249,7 @@ neutrino 使用 xterm.js 和 `TERM=xterm-256color`。如果程序依赖特定终
 - 对话 2 秒轮询刷新；
 - 不提供代码编辑、文件树、diff、图片/视频预览；
 - 日报无定时生成；
+- 自动升级依赖 GitHub Release 与 hub 内置的对应平台二进制，hub 本身升级后会自动重启（进程内 re-exec）；
 - 不接管 `claude agents` 的后台会话；
 - 无结构化审计和设备管理页；
 - Windows node 未支持。

@@ -888,6 +888,78 @@ async function renderInbox() {
     <div class="inbox-list">${rows}</div>`);
 }
 
+function versionLabel(v) {
+  return esc(String(v || "dev").replace(/^v/, ""));
+}
+
+async function loadVersionPanel(force = false) {
+  const hubBox = document.getElementById("hub-version");
+  const nodeBox = document.getElementById("node-versions");
+  if (!hubBox) return;
+  hubBox.innerHTML = `<div class="settings-item-main"><div class="settings-item-title">hub</div><div class="settings-item-desc">正在检查更新…</div></div>`;
+  let data;
+  try {
+    data = await api("/api/update" + (force ? "?refresh=1" : ""));
+  } catch (e) {
+    hubBox.innerHTML = `<div class="settings-item-main"><div class="settings-item-title">hub</div><div class="settings-item-desc">检查更新失败：${esc(e.message)}</div></div>`;
+    return;
+  }
+  const hub = data.hub || {};
+  const latest = hub.latest || "";
+  const chip = hub.available
+    ? `<span class="chip accent">可升级到 ${versionLabel(latest)}</span>`
+    : (hub.dev ? `<span class="chip">开发构建</span>` : (latest ? `<span class="chip">最新</span>` : ""));
+  const detail = [
+    hub.commit ? `commit ${esc(hub.commit)}` : "",
+    latest ? `最新 ${versionLabel(latest)}` : "未获取到发布版本",
+    hub.checked_at ? `检查于 ${ago(Date.parse(hub.checked_at))}` : "",
+    data.repo ? `releases: ${esc(data.repo)}` : "",
+  ].filter(Boolean).join(" · ");
+  const errLine = data.error ? `<div class="settings-item-desc">检查更新失败：${esc(data.error)}</div>` : "";
+  hubBox.innerHTML = `<div class="settings-item-main">
+      <div class="settings-item-title">hub ${versionLabel(hub.current)} ${chip}</div>
+      <div class="settings-item-desc">${detail}</div>
+      ${errLine}
+    </div>
+    <div class="copy-line">
+      <button class="btn small" data-action="checkUpdate">检查更新</button>
+      ${hub.available ? `<button class="btn small primary" data-action="upgradeHub">升级并重启</button>` : ""}
+    </div>`;
+  if (!nodeBox) return;
+  const nodes = data.nodes || [];
+  const rows = nodes.map((n) => {
+    const tags = [
+      n.online ? "" : `<span class="chip">离线</span>`,
+      n.auto_update ? `<span class="chip accent">自动升级</span>` : "",
+      n.update_available ? `<span class="chip warn">可升级到 ${versionLabel(latest)}</span>` : "",
+      !n.binary_available && n.update_available ? `<span class="chip danger">hub 无该平台二进制</span>` : "",
+    ].filter(Boolean).join(" ");
+    const canUpgrade = n.update_available && n.online && n.binary_available;
+    return `<div class="settings-item">
+        <div class="settings-item-main">
+          <div class="settings-item-title">${esc(n.name)} ${versionLabel(n.version)} ${tags}</div>
+          <div class="settings-item-desc">${esc(n.os || "")}/${esc(n.arch || "")}${n.last_seen ? ` · 最近在线 ${ago(n.last_seen)}` : ""}</div>
+        </div>
+        ${canUpgrade ? `<button class="btn small primary" data-action="upgradeNode" data-node="${esc(n.id)}" data-name="${esc(n.name)}">升级</button>` : ""}
+      </div>`;
+  }).join("");
+  nodeBox.innerHTML = nodes.length ? rows : `<div class="settings-item"><div class="settings-item-main"><div class="settings-item-desc">还没有接入机器。</div></div></div>`;
+}
+
+async function waitHubRestart(previousVersion) {
+  const deadline = Date.now() + 30 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    try {
+      const res = await fetch("/healthz", { cache: "no-store" });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (!previousVersion || data.version !== previousVersion) return true;
+    } catch (_) {}
+  }
+  return false;
+}
+
 async function renderSettings() {
   const nodes = S.summary?.nodes || [];
   const online = nodes.filter((n) => n.online).length;
@@ -904,10 +976,16 @@ async function renderSettings() {
       <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">通知通道</div><div class="settings-item-desc">Web Push（iOS 需添加到主屏幕）· 可选 Bark webhook 在 hub 配置中设置。</div></div></div>
     </div>
     <div class="settings-group">
+      <h2>版本与升级</h2>
+      <div class="settings-item" id="hub-version"><div class="settings-item-main"><div class="settings-item-title">hub</div><div class="settings-item-desc">正在检查更新…</div></div></div>
+      <div id="node-versions"></div>
+    </div>
+    <div class="settings-group">
       <h2>关于</h2>
       <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">neutrino ${esc(S.config?.version || "")}</div><div class="settings-item-desc">一个 neu 二进制：hub + node + CLI。数据只存在你的机器上。</div></div></div>
       <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">登录设备</div><div class="settings-item-desc">当前浏览器已登录为 admin。退出后需要密码重新登录。</div></div><button class="btn small danger" data-action="logout">退出</button></div>
     </div>`);
+  loadVersionPanel();
 }
 
 async function enablePush() {
@@ -1009,6 +1087,32 @@ const ACTIONS = {
       toast("生成失败");
     } finally {
       if (el) el.disabled = false;
+    }
+  },
+  checkUpdate: () => loadVersionPanel(true),
+  upgradeHub: async () => {
+    if (!confirm("升级 hub 并自动重启？正在运行的任务会中断，页面会自动重连。")) return;
+    try {
+      const res = await api("/api/update/apply", { method: "POST", body: {} });
+      toast(`正在升级到 ${res.version} 并重启…`);
+      const ok = await waitHubRestart(res.previous);
+      if (ok) { toast("hub 已升级，刷新页面"); location.reload(); }
+      else toast("hub 未在 30 秒内重启，请手动检查服务");
+    } catch (e) { toast(e.message); }
+  },
+  upgradeNode: async (el) => {
+    const id = el.dataset.node;
+    const name = el.dataset.name || "节点";
+    if (!confirm(`升级 ${name} 的 neu 到最新版本？节点会自动重启，tmux 会话不受影响。`)) return;
+    el.disabled = true;
+    try {
+      const res = await api(`/api/nodes/${encodeURIComponent(id)}/update`, { method: "POST", body: {} });
+      toast(`${res.node} 正在升级到 ${res.version}…`);
+      setTimeout(() => { loadVersionPanel(true); loadSummary().catch(() => {}); }, 4000);
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      el.disabled = false;
     }
   },
   reportSaveSettings: async () => {

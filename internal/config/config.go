@@ -35,6 +35,7 @@ type NodeConfig struct {
 	HookListen   string   `json:"hook_listen"`
 	HookToken    string   `json:"hook_token"`
 	AllowedRoots []string `json:"allowed_roots"`
+	AutoUpdate   bool     `json:"auto_update,omitempty"`
 }
 
 func ConfigDir() string {

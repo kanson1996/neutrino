@@ -45,6 +45,7 @@ tmux + 原生 claude    ...
 - Claude Code hooks：等待确认 / 完成 / 会话开始结束；终端屏幕选项解析成按钮，永不自动批准。
 - 跨机器日报：本地提取事实；可选用任意在线机器的 Claude Code，按自定义模板 + 消息成稿，可编辑、复制、下载。
 - 安装脚本、systemd user service、`neu doctor`、内置 autocert（可选）。
+- 版本管理：git tag 发版、`neu update`、PWA 内一键升级 hub / 任意 node、node 自动升级。
 
 **尚未实现（见路线图）**：定时日报、纳管 `claude agents` 后台会话、设备管理页、结构化审计、图片/视频产物预览、多用户/团队共享。
 
@@ -134,6 +135,42 @@ curl -fsSL https://hub.example.com/install.sh | sh -s -- --code ABCD2345
 > `make linux-amd64`（或 `make linux-arm64`）重新构建，把 `bin/neu-linux-<arch>` 传到服务器。
 > `./bin/neu doctor` / `./bin/neu version` 会打印 `GOOS/GOARCH`。
 
+## 发版与升级
+
+### 版本号
+
+版本在编译期通过 `-ldflags` 注入，来自 git tag：
+
+- 正式版：`git tag v0.2.0 && git push origin v0.2.0`；
+- 本地开发构建没有 tag 时为 `dev`（`neu version` 会同时显示 commit 和平台）。
+
+`make build` / `make dist` 会自动读取当前 tag（也可 `make dist VERSION=v0.2.0`）。推送 `v*` tag 后，GitHub Actions（`.github/workflows/release.yml`）会构建 `dist/neu-<os>-<arch>`、生成 `checksums.txt` 并创建 Release。
+
+### 检查与升级
+
+```bash
+neu update --check        # 只检查
+neu update                # 下载并替换当前二进制（保留 <exe>.old）
+neu update --repo owner/name   # 私有 fork / 镜像
+```
+
+`neu update --check` 和 hub 的更新检查会请求 GitHub Releases API（可设 `NEUTRINO_GITHUB_TOKEN` 避免限流；`NEUTRINO_UPDATE_REPO` 指定仓库；`NEUTRINO_DISABLE_UPDATE_CHECK=1` 完全关闭）。hub 启动 30 秒后会在后台检查一次，之后每 6 小时刷新；结果缓存 30 分钟，也可以随时手动刷新。替换后重启 hub / node 服务生效。
+
+### PWA 里升级
+
+「我的 → 版本与升级」：
+
+- **hub**：显示当前/最新版本，点「检查更新」立即刷新；有新版本时可「升级并重启」（hub 下载、校验、原地替换后自动 re-exec，页面会自动重连）；
+- **node**：按机器列出版本、是否落后、是否开启自动升级；点「升级」会让该 node 从 hub 的 `/download/neu?os=&arch=` 下载对应二进制、校验版本后自动重启。tmux 会话不受影响。
+
+node 自动升级（hub 发现新版后主动推送）：接入时加 `--auto-update`，或编辑 `node.json` 设置 `"auto_update": true`。也支持安装脚本透传：
+
+```bash
+curl -fsSL https://hub.example.com/install.sh | sh -s -- --code CODE --auto-update
+```
+
+> node 升级依赖 hub 内置对应平台的二进制：在构建机执行 `make dist`，把 `dist/neu-<os>-<arch>` 放到 hub 二进制旁的 `dist/`、hub 数据目录的 `dist/`，或 `NEUTRINO_DIST_DIR` 指定目录。hub 自身升级走 GitHub Release（或 `NEUTRINO_UPDATE_API` 指向的镜像）。
+
 ## CLI
 
 ```
@@ -212,7 +249,8 @@ internal/
   transcript/             原生 JSONL 解析与扫描
   tmux/                   tmux 命令封装
   node/                   会话管理、PTY、hooks、日报提取、指标
-  hub/                    HTTP/WS、节点注册、通知、推送、日报
+  update/                版本比较、GitHub Release 检查、自升级
+  hub/                    HTTP/WS、节点注册、通知、推送、日报、升级编排
   protocol/               共享 JSON 类型
   web/                    前端 embed
 web/src/                  PWA 源码（原生 JS + xterm.js）
