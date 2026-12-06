@@ -18,17 +18,19 @@ import (
 func fakeReleaseServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
+	var srv *httptest.Server
 	mux.HandleFunc("/repos/o/r/releases/latest", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"tag_name": "v9.9.9", "body": "notes", "html_url": "https://example/release",
 			"published_at": time.Now().Format(time.RFC3339),
 			"assets": []map[string]string{
-				{"name": "neu-" + runtime.GOOS + "-" + runtime.GOARCH, "browser_download_url": "https://example/bin"},
-				{"name": "checksums.txt", "browser_download_url": "https://example/sums"},
+				{"name": "neu-" + runtime.GOOS + "-" + runtime.GOARCH, "url": srv.URL + "/bin"},
+				{"name": "checksums.txt", "url": srv.URL + "/sums"},
 			},
 		})
 	})
-	return httptest.NewServer(mux)
+	srv = httptest.NewServer(mux)
+	return srv
 }
 
 func TestUpdateStatusAndNodeUpgrade(t *testing.T) {

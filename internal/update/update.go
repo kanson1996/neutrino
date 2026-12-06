@@ -74,11 +74,16 @@ func NewClient(repo string) *Client {
 	if strings.TrimSpace(repo) == "" {
 		repo = Repo()
 	}
+	token := os.Getenv("NEUTRINO_GITHUB_TOKEN")
+	if token == "" {
+		// Convenient in CI and for private repositories.
+		token = os.Getenv("GITHUB_TOKEN")
+	}
 	return &Client{
 		Repo:    repo,
 		APIBase: apiBase(),
 		HTTP:    &http.Client{Timeout: 20 * time.Second},
-		Token:   os.Getenv("NEUTRINO_GITHUB_TOKEN"),
+		Token:   token,
 	}
 }
 
@@ -100,9 +105,6 @@ func (c *Client) Latest(ctx context.Context) (Release, error) {
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "neutrino-updater")
-	if c.Token == "" {
-		c.Token = os.Getenv("GITHUB_TOKEN")
-	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
@@ -112,7 +114,7 @@ func (c *Client) Latest(ctx context.Context) (Release, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return Release{}, fmt.Errorf("%s 还没有发布任何 release（打 tag 如 v0.1.0 并推送即可触发生成）", c.Repo)
+		return Release{}, fmt.Errorf("%s 没有可见的 release：私有仓库请设置 NEUTRINO_GITHUB_TOKEN（或 GITHUB_TOKEN）；或者还没有打 tag 发布", c.Repo)
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
@@ -124,8 +126,9 @@ func (c *Client) Latest(ctx context.Context) (Release, error) {
 		HTMLURL     string    `json:"html_url"`
 		PublishedAt time.Time `json:"published_at"`
 		Assets      []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
+			Name    string `json:"name"`
+			APIURL  string `json:"url"`
+			Browser string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
@@ -139,7 +142,9 @@ func (c *Client) Latest(ctx context.Context) (Release, error) {
 		PublishedAt: payload.PublishedAt, assets: map[string]string{},
 	}
 	for _, a := range payload.Assets {
-		rel.assets[a.Name] = a.URL
+		// The API asset URL works for private repositories (with a token) and
+		// redirects to a signed URL; the browser URL needs a session cookie.
+		rel.assets[a.Name] = firstNonEmpty(a.APIURL, a.Browser)
 	}
 	return rel, nil
 }
@@ -241,8 +246,9 @@ func Newer(latest, current string) bool {
 	return CompareVersions(latest, current) > 0
 }
 
-// Download fetches url into dest (mode 0755) and returns dest.
-func Download(ctx context.Context, client *http.Client, url, dest string) error {
+// Download fetches url into dest (mode 0755). token is optional and is only
+// needed for private release assets.
+func Download(ctx context.Context, client *http.Client, url, dest, token string) error {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Minute}
 	}
@@ -251,6 +257,10 @@ func Download(ctx context.Context, client *http.Client, url, dest string) error 
 		return err
 	}
 	req.Header.Set("User-Agent", "neutrino-updater")
+	req.Header.Set("Accept", "application/octet-stream")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -277,13 +287,17 @@ func Download(ctx context.Context, client *http.Client, url, dest string) error 
 }
 
 // FetchChecksums downloads a sha256sum-style checksums file.
-func FetchChecksums(ctx context.Context, client *http.Client, url string) (map[string]string, error) {
+func FetchChecksums(ctx context.Context, client *http.Client, url, token string) (map[string]string, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
+	}
+	req.Header.Set("Accept", "application/octet-stream")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -410,11 +424,11 @@ func (c *Client) SelfUpdate(ctx context.Context, current, commit string, force b
 	}
 	tmp := exe + ".new"
 	defer os.Remove(tmp)
-	if err := Download(ctx, c.HTTP, dlURL, tmp); err != nil {
+	if err := Download(ctx, c.HTTP, dlURL, tmp, c.Token); err != nil {
 		return st, err
 	}
 	if sumURL := rel.assets["checksums.txt"]; sumURL != "" {
-		sums, err := FetchChecksums(ctx, c.HTTP, sumURL)
+		sums, err := FetchChecksums(ctx, c.HTTP, sumURL, c.Token)
 		if err != nil {
 			return st, err
 		}
@@ -428,6 +442,15 @@ func (c *Client) SelfUpdate(ctx context.Context, current, commit string, force b
 		return st, err
 	}
 	return st, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // DisplayVersion normalizes a version for UI output (no leading v).

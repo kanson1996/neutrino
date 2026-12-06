@@ -154,7 +154,16 @@ neu update                # 下载并替换当前二进制（保留 <exe>.old）
 neu update --repo owner/name   # 私有 fork / 镜像
 ```
 
-`neu update --check` 和 hub 的更新检查会请求 GitHub Releases API（可设 `NEUTRINO_GITHUB_TOKEN` 避免限流；`NEUTRINO_UPDATE_REPO` 指定仓库；`NEUTRINO_DISABLE_UPDATE_CHECK=1` 完全关闭）。hub 启动 30 秒后会在后台检查一次，之后每 6 小时刷新；结果缓存 30 分钟，也可以随时手动刷新。替换后重启 hub / node 服务生效。
+`neu update --check` 和 hub 的更新检查会请求 GitHub Releases API（可设 `NEUTRINO_GITHUB_TOKEN` 避免限流；`NEUTRINO_UPDATE_REPO` 指定仓库；`NEUTRINO_DISABLE_UPDATE_CHECK=1` 完全关闭）。
+
+> **私有仓库**：GitHub 对未认证请求返回 404。请给 `neu update` 和 hub 进程设置 `NEUTRINO_GITHUB_TOKEN`（或 `GITHUB_TOKEN`），fine-grained token 只需该仓库的 **Contents: Read**。例如 systemd：
+>
+> ```ini
+> [Service]
+> Environment=NEUTRINO_GITHUB_TOKEN=github_pat_xxx
+> ```
+>
+> node 升级不需要 token：它从 hub 的 `/download/neu` 下载。hub 启动 30 秒后会在后台检查一次，之后每 6 小时刷新；结果缓存 30 分钟，也可以随时手动刷新。替换后重启 hub / node 服务生效。
 
 ### PWA 里升级
 

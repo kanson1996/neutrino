@@ -238,6 +238,7 @@ neutrino 使用 xterm.js 和 `TERM=xterm-256color`。如果程序依赖特定终
 - **升级 node**：在「版本与升级」里点对应机器的「升级」，node 从 hub 下载对应平台的二进制并自动重启，tmux 里的会话不受影响。
 - **自动升级**：接入 node 时加 `--auto-update`（或 `node.json` 里 `"auto_update": true`）。hub 检测到新版后会在 node 上线时自动推送并升级；hub 自身不会静默替换 dev 构建。
 - **离线环境**：设 `NEUTRINO_DISABLE_UPDATE_CHECK=1` 关闭远程检查，用 `make dist` 生成二进制后手动分发。
+- **私有仓库**：更新检查/下载需要 `NEUTRINO_GITHUB_TOKEN`（Contents: Read），给运行 `neu update` 的 shell 和 hub 服务设置即可；node 从 hub 下载，不需要 token。
 
 发版：`git tag v0.2.0 && git push origin v0.2.0`，GitHub Actions 会构建全平台二进制并创建 Release。
 

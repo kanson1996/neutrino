@@ -58,6 +58,7 @@ func sign(n int) int {
 
 func TestLatestAndStatus(t *testing.T) {
 	var auth string
+	var srvURL string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth = r.Header.Get("Authorization")
 		if r.URL.Path != "/repos/kanson1996/neutrino/releases/latest" {
@@ -68,12 +69,13 @@ func TestLatestAndStatus(t *testing.T) {
 			"tag_name": "v0.3.0", "body": "notes", "html_url": "https://example/rel",
 			"published_at": time.Now().Format(time.RFC3339),
 			"assets": []map[string]string{
-				{"name": "neu-linux-amd64", "browser_download_url": "https://example/neu-linux-amd64"},
-				{"name": "checksums.txt", "browser_download_url": "https://example/checksums.txt"},
+				{"name": "neu-linux-amd64", "url": srvURL + "/bin", "browser_download_url": "https://example/neu-linux-amd64"},
+				{"name": "checksums.txt", "url": srvURL + "/checksums.txt", "browser_download_url": "https://example/checksums.txt"},
 			},
 		})
 	}))
 	defer srv.Close()
+	srvURL = srv.URL
 
 	c := &Client{Repo: "kanson1996/neutrino", APIBase: srv.URL, HTTP: srv.Client(), Token: "t"}
 	st, err := c.Check(context.Background(), "v0.2.0", "abc", "linux", "amd64")
@@ -113,7 +115,7 @@ func TestDownloadChecksumAndVerifyVersion(t *testing.T) {
 	defer srv.Close()
 
 	dest := filepath.Join(dir, "neu-linux-amd64")
-	if err := Download(context.Background(), srv.Client(), srv.URL+"/bin", dest); err != nil {
+	if err := Download(context.Background(), srv.Client(), srv.URL+"/bin", dest, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := VerifyVersion(dest, "v0.3.0"); err != nil {
@@ -122,7 +124,7 @@ func TestDownloadChecksumAndVerifyVersion(t *testing.T) {
 	if err := VerifyVersion(dest, "v9.9.9"); err == nil {
 		t.Fatal("version mismatch accepted")
 	}
-	sums, err := FetchChecksums(context.Background(), srv.Client(), srv.URL+"/checksums.txt")
+	sums, err := FetchChecksums(context.Background(), srv.Client(), srv.URL+"/checksums.txt", "")
 	if err != nil {
 		t.Fatal(err)
 	}

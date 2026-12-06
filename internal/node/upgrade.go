@@ -60,7 +60,7 @@ func (n *Node) upgrade(want string) (protocol.UpgradeResult, error) {
 	url := strings.TrimRight(n.cfg.HubURL, "/") + "/download/neu?os=" + runtime.GOOS + "&arch=" + runtime.GOARCH
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if err := update.Download(ctx, nil, url, tmp); err != nil {
+	if err := update.Download(ctx, nil, url, tmp, ""); err != nil {
 		_ = os.Remove(tmp)
 		return protocol.UpgradeResult{}, fmt.Errorf("下载新版本失败：%w", err)
 	}
