@@ -3,9 +3,13 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -226,6 +230,55 @@ func TestInstallScriptContainsCode(t *testing.T) {
 	}
 	if !strings.Contains(b.String(), "/download/neu") || !strings.Contains(b.String(), "--code") {
 		t.Fatalf("unexpected install script:\n%s", b.String())
+	}
+}
+
+// otherPlatform returns a GOOS/GOARCH pair different from the running test binary.
+func otherPlatform() (string, string) {
+	if runtime.GOOS == "darwin" {
+		return "linux", "amd64"
+	}
+	return "darwin", "arm64"
+}
+
+func TestDownloadCrossPlatformBinary(t *testing.T) {
+	s, ts, _ := testServer(t)
+	osName, arch := otherPlatform()
+	dist := filepath.Join(s.cfg.DataDir, "dist")
+	if err := os.MkdirAll(dist, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := []byte("fake node binary\n")
+	if err := os.WriteFile(filepath.Join(dist, "neu-"+osName+"-"+arch), want, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(ts.URL + "/download/neu?os=" + osName + "&arch=" + arch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("download status %d", resp.StatusCode)
+	}
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("unexpected binary: %q", got)
+	}
+}
+
+func TestDownloadMissingCrossPlatformBinary(t *testing.T) {
+	_, ts, _ := testServer(t)
+	osName, arch := otherPlatform()
+	resp, err := http.Get(ts.URL + "/download/neu?os=" + osName + "&arch=" + arch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d", resp.StatusCode)
 	}
 }
 

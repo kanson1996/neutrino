@@ -163,8 +163,18 @@ case "$ARCH" in x86_64|amd64) ARCH=amd64 ;; arm64|aarch64) ARCH=arm64 ;; esac
 BIN="$HOME/.local/bin/neu"
 mkdir -p "$(dirname "$BIN")"
 echo "downloading neutrino for $OS/$ARCH ..."
-curl -fsSL "$HUB/download/neu?os=$OS&arch=$ARCH" -o "$BIN"
+if ! curl -fsSL "$HUB/download/neu?os=$OS&arch=$ARCH" -o "$BIN"; then
+  rm -f "$BIN"
+  echo "this hub does not carry a $OS/$ARCH binary." >&2
+  echo "on the hub host run 'make dist' and put dist/ next to the neu binary (or in its data dir / NEUTRINO_DIST_DIR), then retry." >&2
+  exit 1
+fi
 chmod 700 "$BIN"
+if ! "$BIN" version >/dev/null 2>&1; then
+  rm -f "$BIN"
+  echo "the downloaded binary cannot run on this machine ($OS/$ARCH)." >&2
+  exit 1
+fi
 "$BIN" node join --hub "$HUB" --code "$CODE" --name "$(hostname)"
 "$BIN" hooks install --settings "$HOME/.claude/settings.json" --config "$HOME/.config/neutrino/node.json" || true
 echo
@@ -207,29 +217,57 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported arch", http.StatusBadRequest)
 		return
 	}
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		http.Error(w, "binary unavailable", http.StatusInternalServerError)
 		return
 	}
-	if osName != "" && (osName != runtime.GOOS || (arch != "" && arch != runtime.GOARCH)) {
-		candidates := []string{
-			filepath.Join(filepath.Dir(exe), "dist", "neu-"+osName+"-"+arch),
-			filepath.Join(filepath.Dir(exe), "..", "dist", "neu-"+osName+"-"+arch),
-			filepath.Join(filepath.Dir(exe), "neu-"+osName+"-"+arch),
+	if osName != "" && (osName != runtime.GOOS || arch != runtime.GOARCH) {
+		if p := s.findDistBinary(osName, arch, exe); p != "" {
+			http.ServeFile(w, r, p)
+			return
 		}
-		for _, p := range candidates {
-			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				http.ServeFile(w, r, p)
-				return
-			}
-		}
-		http.Error(w, "this hub does not carry a "+osName+"/"+arch+" binary; build one with make dist", http.StatusNotFound)
+		http.Error(w, fmt.Sprintf("this hub does not carry a %s/%s binary; build it with `make dist` and put dist/neu-%s-%s next to the neu binary or in %s", osName, arch, osName, arch, filepath.Join(s.cfg.DataDir, "dist")), http.StatusNotFound)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="neu"`)
 	http.ServeFile(w, r, exe)
+}
+
+// findDistBinary looks for a cross-compiled node binary. `make dist` output can
+// live next to the hub binary, in its data dir, or in NEUTRINO_DIST_DIR.
+func (s *Server) findDistBinary(osName, arch, exe string) string {
+	name := "neu-" + osName + "-" + arch
+	var dirs []string
+	if v := strings.TrimSpace(os.Getenv("NEUTRINO_DIST_DIR")); v != "" {
+		dirs = append(dirs, v)
+	}
+	if exe != "" {
+		dir := filepath.Dir(exe)
+		dirs = append(dirs, filepath.Join(dir, "dist"), filepath.Join(dir, "..", "dist"), dir)
+	}
+	if s.cfg != nil && s.cfg.DataDir != "" {
+		dirs = append(dirs, filepath.Join(s.cfg.DataDir, "dist"))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		dirs = append(dirs, filepath.Join(wd, "dist"))
+	}
+	seen := make(map[string]bool, len(dirs))
+	for _, dir := range dirs {
+		if dir == "" || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
 }
 
 func defaultName(values ...string) string {

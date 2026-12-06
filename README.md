@@ -116,7 +116,19 @@ curl -fsSL https://hub.example.com/install.sh | sh -s -- --code ABCD2345
 
 脚本会下载当前平台的 `neu`、执行 `node join`、安装 Claude Code hooks，并在 Linux 上创建 systemd user service。macOS 会提示手动启动 `neu node serve`。
 
-> `/download/neu` 默认提供 hub 自身的二进制。需要给其他架构发版时，先执行 `make dist`，把 `dist/neu-<os>-<arch>` 放到 hub 可执行文件旁边或 `bin/../dist/` 下；否则 hub 会返回 404。
+> `/download/neu` 默认提供 hub 自身的二进制。需要给其他架构发版时，先执行 `make dist`，把 `dist/neu-<os>-<arch>` 放到 hub 可执行文件旁边（`<bin>/dist/`）、hub 数据目录下的 `dist/`，或用 `NEUTRINO_DIST_DIR` 指定目录；否则 hub 会返回 404。
+>
+> 典型场景：hub 跑在 Linux 服务器，Mac 上执行接入命令时报 `404`（`downloading neutrino for darwin/arm64`）。
+> 这时在 Mac 上构建 `make dist`，然后上传：
+>
+> ```bash
+> make dist
+> scp dist/neu-darwin-arm64 you@server:~/dist/   # 或 ~/.local/share/neutrino/dist/
+> # 如果 dist 不在 hub 二进制旁，就指定环境变量后重启 hub：
+> NEUTRINO_DIST_DIR=$HOME/dist neu hub serve
+> ```
+>
+> 重新在 Mac 上执行同一条 `curl ... install.sh | sh -s -- --code ...` 即可。
 
 > 如果目标机器报 `Exec format error`，说明复制过去的是别的平台（通常是 Mac）的二进制：用
 > `make linux-amd64`（或 `make linux-arm64`）重新构建，把 `bin/neu-linux-<arch>` 传到服务器。

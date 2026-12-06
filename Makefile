@@ -50,6 +50,8 @@ dist: web
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o dist/neu-darwin-arm64 ./cmd/neu
 	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o dist/neu-darwin-amd64 ./cmd/neu
 	@echo "binaries in ./dist"
+	@echo "to let the hub serve them: copy dist/ next to the neu binary or into its data dir,"
+	@echo "or start the hub with NEUTRINO_DIST_DIR=$(CURDIR)/dist"
 
 clean:
 	rm -rf bin dist
