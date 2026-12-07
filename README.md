@@ -1,5 +1,9 @@
 # neutrino（中微子）
 
+[![ci](https://github.com/kanson1996/neutrino/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kanson1996/neutrino/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/kanson1996/neutrino?label=release)](https://github.com/kanson1996/neutrino/releases/latest)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 > 把 `ssh → tmux → cd → claude` 收进一个界面。
 > 不造新 Agent，只做原生 Claude Code 的遥控器。
 
@@ -10,7 +14,7 @@ neutrino 是一个自托管的单用户控制面：一台 hub 管理多台机器
 - **可逃逸**：底层是 tmux；hub 或 node 挂了，`ssh + tmux attach` 仍能继续干活。
 - **单二进制**：一个 `neu` 同时是 hub、node 和 CLI；bbolt KV、通知、前端资源都嵌在里面。
 
-设计文档见 [design.md](design.md)，面向用户的使用说明见 [USER_GUIDE.md](USER_GUIDE.md)，依赖明细见 [DEPENDENCIES.md](DEPENDENCIES.md)。
+想先知道「为什么做这个」，见 [background.md](background.md)。设计文档见 [design.md](design.md)，面向用户的使用说明见 [USER_GUIDE.md](USER_GUIDE.md)，依赖明细见 [DEPENDENCIES.md](DEPENDENCIES.md)。
 
 ---
 
@@ -48,6 +52,31 @@ tmux + 原生 claude    ...
 - 版本管理：git tag 发版、`neu update`、PWA 内一键升级 hub / 任意 node、node 自动升级。
 
 **尚未实现（见路线图）**：定时日报、纳管 `claude agents` 后台会话、设备管理页、结构化审计、图片/视频产物预览、多用户/团队共享。
+
+## 下载安装
+
+不想自己编译的话，直接从 [Releases](https://github.com/kanson1996/neutrino/releases/latest) 下载预编译二进制：
+
+| 平台 | 文件 |
+| --- | --- |
+| macOS（Apple Silicon） | `neu-darwin-arm64` |
+| macOS（Intel） | `neu-darwin-amd64` |
+| Linux（x86_64） | `neu-linux-amd64` |
+| Linux（arm64） | `neu-linux-arm64` |
+
+```bash
+# 以 Apple Silicon Mac 为例；把文件名换成上表里你的平台
+curl -fLO https://github.com/kanson1996/neutrino/releases/latest/download/neu-darwin-arm64
+chmod +x neu-darwin-arm64
+
+# 可选：用同一次 Release 的 checksums.txt 校验下载
+curl -fLO https://github.com/kanson1996/neutrino/releases/latest/download/checksums.txt
+sha256sum -c checksums.txt --ignore-missing   # macOS 用 shasum -a 256 -c checksums.txt --ignore-missing
+```
+
+下载到的就是一个 `neu` 可执行文件（hub、node、CLI 是同一个二进制）。可以 `mv neu-darwin-arm64 neu` 后放进 `PATH`，也可以直接用绝对路径调用。之后按 [快速开始（本机）](#快速开始本机) 里的 `hub init` / `hub serve` / `node join` 步骤操作；把 hub 部署到服务器见 [部署到服务器](#部署到服务器)，升级见 [发版与升级](#发版与升级)。
+
+> Windows 暂不支持：没有 Windows 预编译二进制，node 也只在 Linux / macOS 上验证过。
 
 ## 快速开始（本机）
 
@@ -154,16 +183,16 @@ neu update                # 下载并替换当前二进制（保留 <exe>.old）
 neu update --repo owner/name   # 私有 fork / 镜像
 ```
 
-`neu update --check` 和 hub 的更新检查会请求 GitHub Releases API（可设 `NEUTRINO_GITHUB_TOKEN` 避免限流；`NEUTRINO_UPDATE_REPO` 指定仓库；`NEUTRINO_DISABLE_UPDATE_CHECK=1` 完全关闭）。
+`neu update --check` 和 hub 的更新检查会请求 GitHub Releases API。仓库已公开，默认不需要任何 token；`NEUTRINO_UPDATE_REPO` 可以指定仓库，`NEUTRINO_DISABLE_UPDATE_CHECK=1` 完全关闭更新检查。
 
-> **私有仓库**：GitHub 对未认证请求返回 404。请给 `neu update` 和 hub 进程设置 `NEUTRINO_GITHUB_TOKEN`（或 `GITHUB_TOKEN`），fine-grained token 只需该仓库的 **Contents: Read**。例如 systemd：
->
-> ```ini
-> [Service]
-> Environment=NEUTRINO_GITHUB_TOKEN=github_pat_xxx
-> ```
->
-> node 升级不需要 token：它从 hub 的 `/download/neu` 下载。hub 启动 30 秒后会在后台检查一次，之后每 6 小时刷新；结果缓存 30 分钟，也可以随时手动刷新。替换后重启 hub / node 服务生效。
+只有在使用**私有 fork / 镜像**，或想避开 GitHub 对匿名请求的限流时，才需要设置 `NEUTRINO_GITHUB_TOKEN`（或 `GITHUB_TOKEN`），fine-grained token 只需该仓库的 **Contents: Read**。需要时给 `neu update` 和 hub 进程设置环境变量，例如 systemd：
+
+```ini
+[Service]
+Environment=NEUTRINO_GITHUB_TOKEN=github_pat_xxx
+```
+
+node 升级不需要 token：它从 hub 的 `/download/neu` 下载。hub 启动 30 秒后会在后台检查一次，之后每 6 小时刷新；结果缓存 30 分钟，也可以随时手动刷新。替换后重启 hub / node 服务生效。
 
 ### PWA 里升级
 
@@ -284,9 +313,14 @@ scripts/                  构建与图标脚本
 - 结构化审计、设备管理页、产物预览尚未实现。
 - `install.sh` 默认下载 hub 当前平台二进制；跨架构请用 `make dist` 并提供对应文件。
 - Windows node 未支持；Linux 和 macOS 可用。
+- 本项目的 Go module 路径是 `neutrino`（非规范路径），**不支持 `go install`**；请用 [Releases 的预编译二进制](#下载安装) 或从源码构建（`make build`）。
 
 ## 文档
 
+- [background.md](background.md)：为什么做 neutrino——从每天 `ssh → tmux → claude` 的真实场景说起。
 - [design.md](design.md)：完整产品与技术设计。
 - [USER_GUIDE.md](USER_GUIDE.md)：面向用户的操作手册。
 - [DEPENDENCIES.md](DEPENDENCIES.md)：Go / 前端依赖清单与维护方式。
+- [CONTRIBUTING.md](CONTRIBUTING.md)：开发环境、构建测试与 PR 流程。
+- [SECURITY.md](SECURITY.md)：漏洞报告方式与威胁模型。
+- [CHANGELOG.md](CHANGELOG.md)：版本变更记录。
