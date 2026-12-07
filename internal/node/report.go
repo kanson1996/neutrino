@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"neutrino/internal/protocol"
-	"neutrino/internal/transcript"
+	"github.com/kanson1996/neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/transcript"
 )
 
 func (m *Manager) Digest(p protocol.DigestParams) (protocol.DigestResult, error) {

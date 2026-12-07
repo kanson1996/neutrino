@@ -11,7 +11,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
-	"neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
 var (

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
 // fakeReleaseServer returns a GitHub releases API stub advertising v9.9.9 with

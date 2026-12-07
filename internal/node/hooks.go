@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"neutrino/internal/config"
-	"neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/config"
+	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
 type HookInput struct {

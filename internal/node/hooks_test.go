@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"neutrino/internal/config"
-	"neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/config"
+	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
 func TestInstallHooksMergeAndUninstall(t *testing.T) {

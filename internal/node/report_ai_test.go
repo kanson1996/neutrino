@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"neutrino/internal/config"
-	"neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/config"
+	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
 func reportManager(t *testing.T) (*Manager, string, string) {

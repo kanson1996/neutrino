@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"neutrino/internal/protocol"
-	"neutrino/internal/update"
+	"github.com/kanson1996/neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/update"
 )
 
 const (

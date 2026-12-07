@@ -12,7 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
 // fakeNode connects a stub node that answers digest and report RPCs. It returns

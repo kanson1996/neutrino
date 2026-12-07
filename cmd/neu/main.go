@@ -20,12 +20,12 @@ import (
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
-	"neutrino/internal/auth"
-	"neutrino/internal/config"
-	"neutrino/internal/hub"
-	"neutrino/internal/node"
-	"neutrino/internal/protocol"
-	upd "neutrino/internal/update"
+	"github.com/kanson1996/neutrino/internal/auth"
+	"github.com/kanson1996/neutrino/internal/config"
+	"github.com/kanson1996/neutrino/internal/hub"
+	"github.com/kanson1996/neutrino/internal/node"
+	"github.com/kanson1996/neutrino/internal/protocol"
+	upd "github.com/kanson1996/neutrino/internal/update"
 )
 
 func main() {
