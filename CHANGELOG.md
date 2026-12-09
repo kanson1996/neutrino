@@ -1,5 +1,7 @@
 # Changelog
 
+简体中文 | [English](CHANGELOG.en.md)
+
 本项目的重要改动都会记录在这里。
 
 格式参考 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本（SemVer）](https://semver.org/lang/zh-CN/)。

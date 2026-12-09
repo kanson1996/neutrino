@@ -1,5 +1,7 @@
 # 参与贡献
 
+简体中文 | [English](CONTRIBUTING.en.md)
+
 感谢你愿意帮 neutrino 变得更好。这是一个自托管的单用户工具，改动尽量小而聚焦；动手前请先开 issue 说明动机（typo、文档修正可以直接开 PR）。
 
 ## 开发环境

@@ -1,5 +1,7 @@
 # neutrino 用户手册
 
+简体中文 | [English](USER_GUIDE.en.md)
+
 > Claude Code 的遥控器。把 `ssh → tmux → cd → claude` 收进一个界面。
 
 neutrino 让你在手机或电脑上继续服务器上正在跑的 Claude Code 会话：看进展、看终端、处理权限确认、收通知、生成跨机器日报。

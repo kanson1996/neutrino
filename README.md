@@ -1,5 +1,7 @@
 # neutrino（中微子）
 
+简体中文 | [English](README.en.md)
+
 [![ci](https://github.com/kanson1996/neutrino/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kanson1996/neutrino/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/kanson1996/neutrino?label=release)](https://github.com/kanson1996/neutrino/releases/latest)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -51,7 +53,7 @@ tmux + 原生 claude    ...
 - 安装脚本、systemd user service、`neu doctor`、内置 autocert（可选）。
 - 版本管理：git tag 发版、`neu update`、PWA 内一键升级 hub / 任意 node、node 自动升级。
 
-**尚未实现（见路线图）**：定时日报、纳管 `claude agents` 后台会话、设备管理页、结构化审计、图片/视频产物预览、多用户/团队共享。
+**尚未实现（见[路线图](ROADMAP.md)）**：定时日报、纳管 `claude agents` 后台会话、设备管理页、结构化审计、图片/视频产物预览、多用户/团队共享。
 
 ## 下载安装
 
@@ -313,7 +315,8 @@ scripts/                  构建与图标脚本
 - 结构化审计、设备管理页、产物预览尚未实现。
 - `install.sh` 默认下载 hub 当前平台二进制；跨架构请用 `make dist` 并提供对应文件。
 - Windows node 未支持；Linux 和 macOS 可用。
-- 本项目的 Go module 路径是 `neutrino`（非规范路径），**不支持 `go install`**；请用 [Releases 的预编译二进制](#下载安装) 或从源码构建（`make build`）。
+- Web UI 目前只有中文；英文界面在[路线图](ROADMAP.md)中。
+- Go module 路径已改为 `github.com/kanson1996/neutrino`；已发布的 v0.1.x 仍是旧路径，`go install` 要等下一个版本（v0.2.0）。当前请用 [Releases 的预编译二进制](#下载安装) 或从源码构建（`make build`）。
 
 ## 文档
 
@@ -324,3 +327,4 @@ scripts/                  构建与图标脚本
 - [CONTRIBUTING.md](CONTRIBUTING.md)：开发环境、构建测试与 PR 流程。
 - [SECURITY.md](SECURITY.md)：漏洞报告方式与威胁模型。
 - [CHANGELOG.md](CHANGELOG.md)：版本变更记录。
+- [ROADMAP.md](ROADMAP.md)：按优先级排列的后续功能。

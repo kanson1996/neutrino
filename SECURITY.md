@@ -1,5 +1,7 @@
 # 安全策略
 
+简体中文 | [English](SECURITY.en.md)
+
 ## 支持的版本
 
 只对**最新 release** 提供安全修复。报告前请先用 `neu version` 确认版本，并升级到 [Releases](https://github.com/kanson1996/neutrino/releases/latest) 的最新版本；如果问题在最新版已经修复，旧版本不再单独处理。
