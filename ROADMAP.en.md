@@ -29,7 +29,7 @@ English | [简体中文](ROADMAP.md)
 | Token / cost dashboard | Aggregate usage from Claude Code transcripts into tokens and estimated cost per session, per day, per machine |
 | Scheduled daily reports + AI polish | Generate automatically at 18:30 daily, polish locally with `claude -p`, keep historical versions (design.md 5.2, in Chinese) |
 | Artifact previews | Open images, Markdown, and diffs from sessions directly in the PWA (design.md 11.3, in Chinese) |
-| PWA install guide + QR code login | Add to home screen on phones; scan a QR code on desktop to log in to the hub (design.md 5.2, in Chinese) |
+| PWA install guide + phone QR login | Add to home screen on phones; the desktop shows a QR code and the phone scans it to log in to the hub (design.md 5.2, in Chinese) |
 | Manage native background sessions | Read `claude agents --json` and take over with `claude attach`, no longer relying only on tmux (design.md 5.2, in Chinese) |
 
 ## P2 · Collaboration and reach (v0.4+)

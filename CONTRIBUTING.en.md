@@ -37,7 +37,7 @@ go test ./...
 ## Branches and commits
 
 - Branch from `main`; name branches `feat/<topic>` / `fix/<topic>` / `docs/<topic>`.
-- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/): `feat:`, `fix:`, `docs:` (also `refactor:` / `test:` / `chore:`), consistent with the existing history.
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `feat:`, `fix:`, `docs:` (also `refactor:` / `test:` / `chore:`), consistent with the existing history.
 - Keep the subject line in English, imperative, and on one line; when context is needed, explain "why" in the body, following existing commits.
 - Keep each PR to one thing; avoid mixing in unrelated formatting or refactoring.
 

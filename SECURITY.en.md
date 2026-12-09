@@ -13,8 +13,6 @@ Security fixes are provided only for the **latest release**. Before reporting, c
 - [GitHub Security Advisories](https://github.com/kanson1996/neutrino/security/advisories/new) (**Settings → Security → Advisories** in this repository) — recommended;
 - Message the maintainer [@kanson1996](https://github.com/kanson1996) privately on GitHub.
 
-Please report vulnerabilities privately via GitHub Security Advisories; do not open a public issue.
-
 Include in your report: affected version / commit, platform, reproduction steps, impact, and (if convenient) a suggested fix. We will respond as soon as we confirm the report and coordinate disclosure timing with you.
 
 ## Threat model

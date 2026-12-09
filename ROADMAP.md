@@ -29,7 +29,7 @@
 | Token / 费用看板 | 从 Claude Code transcript 的 usage 汇总每次会话、每天、每台机器的 token 与估算费用 |
 | 定时日报 + AI 润色 | 每日 18:30 自动生成，`claude -p` 本地润色，保留历史版本（design.md 5.2） |
 | 产物预览 | 会话里的图片、Markdown、diff 直接在 PWA 打开（design.md 11.3） |
-| PWA 安装引导 + 扫码登录 | 手机添加到主屏幕；电脑端扫码登录 hub（design.md 5.2） |
+| PWA 安装引导 + 手机扫码登录 | 手机添加到主屏幕；电脑端显示二维码，手机扫码登录 hub（design.md 5.2） |
 | 纳管原生后台会话 | 读取 `claude agents --json`，用 `claude attach` 接管，不再只依赖 tmux（design.md 5.2） |
 
 ## P2 · 协作与传播（v0.4+）

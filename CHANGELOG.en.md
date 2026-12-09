@@ -4,7 +4,7 @@ English | [简体中文](CHANGELOG.md)
 
 All notable changes to this project are documented in this file.
 
-The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/).
+The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
 **Every release from now on appends a section to this file**: write new changes under `[Unreleased]`, and when releasing, rename it to the version number and add the date and comparison link; released versions are never rewritten.
 

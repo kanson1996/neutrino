@@ -13,8 +13,6 @@
 - [GitHub Security Advisories](https://github.com/kanson1996/neutrino/security/advisories/new)（本仓库 **Settings → Security → Advisories**）——推荐；
 - 在 GitHub 上私信维护者 [@kanson1996](https://github.com/kanson1996)。
 
-Please report vulnerabilities privately via GitHub Security Advisories; do not open a public issue.
-
 报告里请包含：受影响的版本 / commit、运行平台、复现步骤、影响范围，以及（如果方便）修复建议。我们会在确认后尽快回复，并和你协商披露时间。
 
 ## 威胁模型
