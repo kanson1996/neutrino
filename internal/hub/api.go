@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"neutrino/internal/protocol"
-	"neutrino/internal/store"
+	"github.com/kanson1996/neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/store"
 )
 
 func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {

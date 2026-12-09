@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"neutrino/internal/protocol"
-	"neutrino/internal/update"
+	"github.com/kanson1996/neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/update"
 )
 
 // handleUpdatePush is called when the hub announces a newer version for

@@ -4,8 +4,8 @@ import (
 	"sync"
 	"time"
 
-	"neutrino/internal/auth"
-	"neutrino/internal/store"
+	"github.com/kanson1996/neutrino/internal/auth"
+	"github.com/kanson1996/neutrino/internal/store"
 )
 
 const (

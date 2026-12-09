@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"neutrino/internal/protocol"
-	"neutrino/internal/store"
+	"github.com/kanson1996/neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/store"
 )
 
 // defaultReportTemplate is used until the user saves their own template.

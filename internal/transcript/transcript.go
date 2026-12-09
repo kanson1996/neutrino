@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
 type SessionMeta struct {

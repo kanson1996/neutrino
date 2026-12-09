@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
 func openTest(t *testing.T) *Store {

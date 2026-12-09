@@ -16,10 +16,10 @@ import (
 
 	"github.com/creack/pty"
 
-	"neutrino/internal/config"
-	"neutrino/internal/protocol"
-	"neutrino/internal/tmux"
-	"neutrino/internal/transcript"
+	"github.com/kanson1996/neutrino/internal/config"
+	"github.com/kanson1996/neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/tmux"
+	"github.com/kanson1996/neutrino/internal/transcript"
 )
 
 type Manager struct {

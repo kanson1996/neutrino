@@ -17,10 +17,10 @@ import (
 
 	"github.com/coder/websocket"
 
-	"neutrino/internal/auth"
-	"neutrino/internal/config"
-	"neutrino/internal/protocol"
-	"neutrino/internal/store"
+	"github.com/kanson1996/neutrino/internal/auth"
+	"github.com/kanson1996/neutrino/internal/config"
+	"github.com/kanson1996/neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/store"
 )
 
 func testServer(t *testing.T) (*Server, *httptest.Server, *http.Client) {

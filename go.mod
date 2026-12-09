@@ -1,4 +1,4 @@
-module neutrino
+module github.com/kanson1996/neutrino
 
 go 1.24.0
 

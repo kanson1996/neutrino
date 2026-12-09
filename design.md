@@ -440,7 +440,7 @@ Claude Code hook
 
 ### 7.9.1 版本与升级
 
-- 单一版本号来自 git tag，构建期 `-ldflags -X neutrino/internal/protocol.Version=...`；未打 tag 的本地构建为 `dev`，不静默覆盖。`Commit` 一并注入，`neu version` / `doctor` / hub `/healthz` 都带。
+- 单一版本号来自 git tag，构建期 `-ldflags -X github.com/kanson1996/neutrino/internal/protocol.Version=...`；未打 tag 的本地构建为 `dev`，不静默覆盖。`Commit` 一并注入，`neu version` / `doctor` / hub `/healthz` 都带。
 - 发版流水线：push `v*` tag → GitHub Actions 构建 `dist/neu-<os>-<arch>` + `checksums.txt` → Release。hub 的 `update` 包查 Releases API、做 semver 比较、下载并按 `checksums.txt` 校验 sha256、运行新二进制确认版本后原子替换（保留 `.old`）。
 - hub 升级：PWA 触发后在后台下载替换，响应写完再 `syscall.Exec` 原地重启；进程内任务会中断，页面自动重连。
 - node 升级：hub 从自身 `dist/` 或数据目录 `dist/` 提供目标平台二进制（复用 `/download/neu`），通过 `MethodUpgrade` 让 node 下载、校验、替换并 re-exec。同样保留 tmux 会话。

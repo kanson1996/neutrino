@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"neutrino/internal/config"
-	"neutrino/internal/protocol"
+	"github.com/kanson1996/neutrino/internal/config"
+	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
 func TestDigestExtractsFacts(t *testing.T) {

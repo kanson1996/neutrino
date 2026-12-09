@@ -4,7 +4,7 @@ GOFLAGS := -trimpath
 # Release metadata: tag builds get the tag (e.g. v0.2.0), plain builds "dev".
 VERSION ?= $(shell git describe --tags --exact-match 2>/dev/null || echo dev)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-LDFLAGS := -s -w -X neutrino/internal/protocol.Version=$(VERSION) -X neutrino/internal/protocol.Commit=$(COMMIT)
+LDFLAGS := -s -w -X github.com/kanson1996/neutrino/internal/protocol.Version=$(VERSION) -X github.com/kanson1996/neutrino/internal/protocol.Commit=$(COMMIT)
 
 .PHONY: all web build linux linux-amd64 linux-arm64 dist test test-race vet smoke clean
 
