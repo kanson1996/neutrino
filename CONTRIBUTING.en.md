@@ -15,7 +15,7 @@ Frontend dependencies are installed with `npm ci`; `make build` / `make web` run
 
 ## Build and test
 
-For the full commands and explanations, see the [Tests](README.en.md#testing) and [Quick start (local)](README.en.md#quick-start-local) sections of the README; here are just the entry points:
+For the full commands and explanations, see the [Tests](README.md#testing) and [Quick start (local)](README.md#quick-start-local) sections of the README; here are just the entry points:
 
 - `make build`: frontend + local binary;
 - `make test` / `make test-race` / `make vet`: unit tests, tests with the race detector (including tmux integration tests), static checks;

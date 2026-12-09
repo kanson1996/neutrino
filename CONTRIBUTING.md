@@ -15,7 +15,7 @@
 
 ## 构建与测试
 
-完整命令和说明见 README 的 [测试](README.md#测试) 与 [快速开始（本机）](README.md#快速开始本机) 两节，这里只列入口：
+完整命令和说明见 README 的 [测试](README.zh-CN.md#测试) 与 [快速开始（本机）](README.zh-CN.md#快速开始本机) 两节，这里只列入口：
 
 - `make build`：前端 + 本机二进制；
 - `make test` / `make test-race` / `make vet`：单元测试、带 race 的测试（含 tmux 集成测试）、静态检查；
