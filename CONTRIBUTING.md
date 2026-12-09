@@ -1,5 +1,7 @@
 # 参与贡献
 
+简体中文 | [English](CONTRIBUTING.en.md)
+
 感谢你愿意帮 neutrino 变得更好。这是一个自托管的单用户工具，改动尽量小而聚焦；动手前请先开 issue 说明动机（typo、文档修正可以直接开 PR）。
 
 ## 开发环境
@@ -13,7 +15,7 @@
 
 ## 构建与测试
 
-完整命令和说明见 README 的 [测试](README.md#测试) 与 [快速开始（本机）](README.md#快速开始本机) 两节，这里只列入口：
+完整命令和说明见 README 的 [测试](README.zh-CN.md#测试) 与 [快速开始（本机）](README.zh-CN.md#快速开始本机) 两节，这里只列入口：
 
 - `make build`：前端 + 本机二进制；
 - `make test` / `make test-race` / `make vet`：单元测试、带 race 的测试（含 tmux 集成测试）、静态检查；

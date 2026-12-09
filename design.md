@@ -4,7 +4,7 @@
 > 不造新 Agent，只做原生 Claude Code 的遥控器。
 
 **版本** v0.1 设计稿 · 2026-12-04 · 面向 MVP
-**实现** MVP 已按本设计落地；运行、测试与维护见 [README.md](README.md)，用户手册见 [USER_GUIDE.md](USER_GUIDE.md)。
+**实现** MVP 已按本设计落地；运行、测试与维护见 [README.zh-CN.md](README.zh-CN.md)，用户手册见 [USER_GUIDE.md](USER_GUIDE.md)。
 **名字** 中微子几乎不与物质作用，却能穿过整个地球。neutrino 也想轻到无感，却能穿透 NAT、VPN 和多台机器，把指令送到该去的地方。
 
 ---
