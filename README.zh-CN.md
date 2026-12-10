@@ -328,3 +328,11 @@ scripts/                  构建与图标脚本
 - [SECURITY.md](SECURITY.md)：漏洞报告方式与威胁模型。
 - [CHANGELOG.md](CHANGELOG.md)：版本变更记录。
 - [ROADMAP.md](ROADMAP.md)：按优先级排列的后续功能。
+
+## 反馈
+
+- **问题、想法、使用场景**：到 [GitHub Discussions](https://github.com/kanson1996/neutrino/discussions)——Q&A 提用法问题，Ideas 提建议（用 👍 投票），Show and tell 晒你的部署。
+- **可复现的 bug**：[开 issue](https://github.com/kanson1996/neutrino/issues/new/choose)，附上 `neu version`、`neu doctor`、操作系统，以及问题出在 hub 还是 node。
+- **安全漏洞**：按 [SECURITY.md](SECURITY.md) 私密报告，不要开公开 issue。
+
+neutrino 不收集遥测；反馈完全自愿，都在 GitHub 上进行。
