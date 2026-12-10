@@ -18,6 +18,23 @@ neutrino is a self-hosted, single-user control plane: one hub manages native Cla
 
 To understand why this exists, see [background.md](background.md) (in Chinese). See [design.md](design.md) (in Chinese) for the design document, [USER_GUIDE.en.md](USER_GUIDE.en.md) for the user guide, and [DEPENDENCIES.md](DEPENDENCIES.md) (in Chinese) for the dependency details.
 
+## Why neutrino
+
+neutrino is a self-hosted control plane, not an agent workbench or a native mobile app. It is for people who already run Claude Code on more than one machine and want one place to check on all of them without moving transcripts or code off those machines.
+
+| | neutrino | [Official Claude Code Remote Control](https://code.claude.com/docs/en/remote-control) | Agent workbenches and native apps |
+| --- | --- | --- | --- |
+| Control plane | Your hub and your nodes | Anthropic's app and a local server | Their app, relay, or desktop |
+| Transcripts and code | Stay on your nodes; the hub stores metadata only | Code stays local; the transcript is stored on Anthropic servers while connected | On your machine, or through the app's relay |
+| Session model | Native Claude Code; `claude --resume` works | Native local session | Their own runtime or a wrapper |
+| Multiple machines | One hub, many nodes | One server per machine; no shared hub | Varies by product |
+| If the control plane is down | `ssh + tmux attach` keeps working | Remote access ends; the local terminal keeps working | Depends on the product |
+| Account / telemetry | None | Claude account on a paid plan | Usually an account or relay |
+
+**Choose something else if** you want a polished native iOS/Android app with end-to-end encryption ([Happy](https://github.com/slopus/happy)), a full agent workbench with parallel agents, worktrees, and PRs ([Paseo](https://github.com/getpaseo/paseo)), control from Telegram or email ([Claude-Code-Remote](https://github.com/JessyTsui/Claude-Code-Remote)), or only need to reach a single local session from your phone ([official Remote Control](https://code.claude.com/docs/en/remote-control)).
+
+This comparison is a snapshot (2026-12), not a verdict. Each tool is good at different things; neutrino stays small on purpose.
+
 ---
 
 ## Architecture

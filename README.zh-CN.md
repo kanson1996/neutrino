@@ -18,6 +18,23 @@ neutrino 是一个自托管的单用户控制面：一台 hub 管理多台机器
 
 想先知道「为什么做这个」，见 [background.md](background.md)。设计文档见 [design.md](design.md)，面向用户的使用说明见 [USER_GUIDE.md](USER_GUIDE.md)，依赖明细见 [DEPENDENCIES.md](DEPENDENCIES.md)。
 
+## 为什么是 neutrino
+
+neutrino 是自托管控制面，不是 Agent 工作台，也不是原生手机 App。它面向已经在多台机器上跑 Claude Code 的人：想在一个地方看到所有机器上的会话，又不想把 transcript 和代码搬出这些机器。
+
+| | neutrino | [官方 Claude Code Remote Control](https://code.claude.com/docs/en/remote-control) | Agent 工作台与原生 App |
+| --- | --- | --- | --- |
+| 控制面 | 你自己的 hub 和 node | Anthropic 的 App 和本机 server | 厂商的 App、relay 或桌面端 |
+| transcript 与代码 | 留在 node 上，hub 只存元数据 | 代码留在本机；连接期间 transcript 存在 Anthropic 服务器 | 在本机，或经 App 的 relay |
+| 会话模型 | 原生 Claude Code，`claude --resume` 可用 | 原生本机会话 | 产品自己的运行时或包装层 |
+| 多机 | 一个 hub 管多台 node | 每台机器一个 server，没有共享 hub | 因产品而异 |
+| 控制面挂了 | `ssh + tmux attach` 仍能继续 | 远程访问结束；本机终端仍能继续 | 因产品而异 |
+| 账号 / 遥测 | 无 | Claude 账号 + 付费计划（Pro/Max/Ultra/Team/Enterprise） | 通常需要账号或 relay |
+
+**可能更适合别的工具，如果你**想要开箱即用、端到端加密的原生 iOS/Android App（[Happy](https://github.com/slopus/happy)），想要并行 agent、worktree、PR 的完整工作台（[Paseo](https://github.com/getpaseo/paseo)），想用 Telegram/邮件控制（[Claude-Code-Remote](https://github.com/JessyTsui/Claude-Code-Remote)），或者只需要从手机连一台本机会话（[官方 Remote Control](https://code.claude.com/docs/en/remote-control)）。
+
+以上对比是 2026-12 的快照，不是结论；每个工具擅长的东西不同，neutrino 刻意保持小。
+
 ---
 
 ## 架构
