@@ -1,1 +1,8 @@
 blank_issues_enabled: true
+contact_links:
+  - name: Questions & ideas (GitHub Discussions)
+    url: https://github.com/kanson1996/neutrino/discussions
+    about: Ask usage questions, propose ideas, vote on the roadmap, or share your setup.
+  - name: Report a security vulnerability
+    url: https://github.com/kanson1996/neutrino/security/policy
+    about: Read the security policy and report vulnerabilities privately. Do not open a public issue.

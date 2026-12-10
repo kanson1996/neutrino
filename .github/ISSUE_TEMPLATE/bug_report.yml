@@ -1,84 +1,87 @@
-name: Bug 报告
-description: 提交一个可复现的问题
+name: Bug report
+description: Report a reproducible problem
 title: "[bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈。提交前请先搜索现有 issue，并确认用的是最新 release。
-        如果涉及安全漏洞，**不要在这里开 issue**，请按 [SECURITY.md](https://github.com/kanson1996/neutrino/blob/main/SECURITY.md) 私密报告。
+        Thanks for the report. Please search existing issues first and make sure you are on the latest release.
+        English and Chinese are both welcome. / 中英文都可以。
+
+        If this is a security vulnerability, **do not open an issue**; report it privately via [SECURITY.en.md](https://github.com/kanson1996/neutrino/blob/main/SECURITY.en.md).
   - type: input
     id: version
     attributes:
-      label: neutrino 版本
-      description: 粘贴 `neu version` 的完整输出
+      label: neutrino version
+      description: Paste the full output of `neu version`
       placeholder: "neu v0.1.1 (commit 36df50f, darwin/arm64)"
     validations:
       required: true
   - type: dropdown
     id: platform
     attributes:
-      label: 平台 / 架构
+      label: Platform / architecture
       options:
         - Linux amd64
         - Linux arm64
-        - macOS arm64（Apple Silicon）
-        - macOS amd64（Intel）
-        - 其他（请在日志里补充说明）
+        - macOS arm64 (Apple Silicon)
+        - macOS amd64 (Intel)
+        - Other (explain in the logs)
     validations:
       required: true
   - type: dropdown
     id: component
     attributes:
-      label: 组件
+      label: Component
       options:
         - hub
         - node
-        - web（PWA）
-        - CLI / 安装脚本
-        - 文档
+        - web (PWA)
+        - CLI / install script
+        - Documentation
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: 复现步骤
-      description: 越具体越好；能稳定复现的命令、页面和操作顺序
+      label: Steps to reproduce
+      description: Be as specific as possible; commands, pages, and the order of actions
       placeholder: |
-        1. 执行 `neu hub serve`
-        2. 打开 ...
-        3. 点击 ...
+        1. Run `neu hub serve`
+        2. Open ...
+        3. Click ...
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: 期望行为
-      placeholder: 你预期会发生什么
+      label: Expected behavior
+      placeholder: What you expected to happen
     validations:
       required: true
   - type: textarea
     id: actual
     attributes:
-      label: 实际行为
-      placeholder: 实际发生了什么；如果报错，贴完整错误信息
+      label: Actual behavior
+      placeholder: What happened; paste the full error if there is one
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: 日志 / 截图
-      description: 相关日志、`neu doctor` 输出或截图。**请先脱敏**：删掉 token、密码、接入码、域名 / IP、系统用户名、Claude transcript 内容等。
+      label: Logs / screenshots
+      description: >-
+        Relevant logs, `neu doctor` output, or screenshots. **Redact secrets first**: tokens, passwords, join codes, domains/IPs, usernames, Claude transcript content.
       render: shell
     validations:
       required: false
   - type: checkboxes
     id: confirm
     attributes:
-      label: 确认
+      label: Checklist
       options:
-        - label: 我已经搜索过现有 issue，确认不是重复问题
+        - label: I searched existing issues and this is not a duplicate
           required: true
-        - label: 我已经移除日志中的敏感信息（token、密码、域名、用户名等）
+        - label: I removed sensitive information from logs (tokens, passwords, domains, usernames)
           required: true

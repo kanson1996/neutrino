@@ -328,3 +328,11 @@ scripts/                  build and icon scripts
 - [SECURITY.en.md](SECURITY.en.md): how to report vulnerabilities and the threat model.
 - [CHANGELOG.en.md](CHANGELOG.en.md): release history.
 - [ROADMAP.en.md](ROADMAP.en.md): upcoming features in priority order.
+
+## Feedback
+
+- **Questions, ideas, and setups**: use [GitHub Discussions](https://github.com/kanson1996/neutrino/discussions) — Q&A for usage questions, Ideas for proposals (vote with 👍), and Show and tell for your setup.
+- **Reproducible bugs**: [open an issue](https://github.com/kanson1996/neutrino/issues/new/choose). Include `neu version`, `neu doctor`, your OS, and whether the problem is on the hub or a node.
+- **Security vulnerabilities**: report them privately via [SECURITY.en.md](SECURITY.en.md); do not open a public issue.
+
+neutrino does not collect telemetry. Feedback is voluntary and happens on GitHub.
