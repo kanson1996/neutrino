@@ -338,76 +338,141 @@ func ParseFile(path string) (*Session, error) {
 		return nil, err
 	}
 	defer f.Close()
-	st, _ := f.Stat()
+	st, err := f.Stat()
+	if err != nil {
+		st = nil
+	}
+	s, _, _, err := parseAll(f, st, path)
+	return s, err
+}
+
+// parseState carries the cross-line state needed to merge assistant chunks.
+// parseAll returns it so an incremental parse can continue where the last one
+// stopped without replaying earlier records.
+type parseState struct {
+	fallbackTime  time.Time
+	seenAssistant map[string]int
+	blockKeys     map[string]int
+	titleSet      bool
+	titleFallback bool
+}
+
+func newParseState(fallback time.Time) *parseState {
+	return &parseState{
+		fallbackTime:  fallback,
+		seenAssistant: map[string]int{},
+		blockKeys:     map[string]int{},
+	}
+}
+
+func parseAll(f *os.File, st os.FileInfo, path string) (*Session, *parseState, int64, error) {
 	fallbackTime := time.Now()
 	if st != nil {
 		fallbackTime = st.ModTime()
 	}
-	stem := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	s := &Session{Meta: SessionMeta{Path: path, ID: stem, LastActive: fallbackTime.UnixMilli()}}
-	seenAssistant := map[string]int{}
-	blockKeys := map[string]int{}
-	titleSet := false
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(strings.TrimSpace(string(line))) == 0 {
-			continue
-		}
-		var r record
-		if err := json.Unmarshal(line, &r); err != nil {
-			continue
-		}
-		if r.SessionID != "" {
-			s.Meta.ID = r.SessionID
-		}
-		if r.Cwd != "" && s.Meta.Cwd == "" {
-			s.Meta.Cwd = r.Cwd
-		}
-		ts := parseTime(r.Timestamp, fallbackTime)
-		if ts > s.Meta.LastActive {
-			s.Meta.LastActive = ts
-		}
-		if r.AITitle != "" {
-			s.Meta.Title = strings.TrimSpace(r.AITitle)
-			titleSet = true
-		}
-		if r.Summary != "" && !titleSet {
-			s.Meta.Title = strings.TrimSpace(r.Summary)
-		}
-		if r.LastPrompt != "" && s.Meta.Title == "" {
-			s.Meta.Title = cleanTitle(r.LastPrompt)
-		}
-		if r.Message == nil || r.Type == "summary" || r.Type == "ai-title" {
-			continue
-		}
-		msg, blocks, text := convert(r)
-		if len(blocks) == 0 {
-			continue
-		}
-		if msg.Role == "user" && s.Meta.FirstUser == "" && text != "" && !r.IsSidechain {
-			s.Meta.FirstUser = text
-			if !titleSet && s.Meta.Title == "" {
-				s.Meta.Title = cleanTitle(text)
-			}
-		}
-		if msg.Role == "assistant" {
-			for _, b := range blocks {
-				if b.Type == "text" && b.Text != "" {
-					s.Meta.LastAssistant = b.Text
-				}
-			}
-			mergeAssistant(s, msg, blocks, &r, seenAssistant, blockKeys)
-			continue
-		}
-		s.Messages = append(s.Messages, msg)
+	s := &Session{Meta: SessionMeta{
+		Path:       path,
+		ID:         strings.TrimSuffix(filepath.Base(path), ".jsonl"),
+		LastActive: fallbackTime.UnixMilli(),
+	}}
+	state := newParseState(fallbackTime)
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, nil, 0, err
 	}
+	consumed := scanCompleteLines(f, func(line []byte) {
+		s.applyLine(line, state)
+	})
+	s.finalize(state)
+	return s, state, consumed, nil
+}
+
+// applyLine folds one complete JSONL record into the session.
+func (s *Session) applyLine(line []byte, state *parseState) {
+	if len(strings.TrimSpace(string(line))) == 0 {
+		return
+	}
+	var r record
+	if err := json.Unmarshal(line, &r); err != nil {
+		return
+	}
+	if r.SessionID != "" {
+		s.Meta.ID = r.SessionID
+	}
+	if r.Cwd != "" && s.Meta.Cwd == "" {
+		s.Meta.Cwd = r.Cwd
+	}
+	ts := parseTime(r.Timestamp, state.fallbackTime)
+	if ts > s.Meta.LastActive {
+		s.Meta.LastActive = ts
+	}
+	if r.AITitle != "" {
+		s.Meta.Title = strings.TrimSpace(r.AITitle)
+		state.titleSet = true
+		state.titleFallback = false
+	}
+	if r.Summary != "" && !state.titleSet {
+		s.Meta.Title = strings.TrimSpace(r.Summary)
+		state.titleFallback = false
+	}
+	if r.LastPrompt != "" && (s.Meta.Title == "" || state.titleFallback) {
+		s.Meta.Title = cleanTitle(r.LastPrompt)
+		state.titleFallback = false
+	}
+	if r.Message == nil || r.Type == "summary" || r.Type == "ai-title" {
+		return
+	}
+	msg, blocks, text := convert(r)
+	if len(blocks) == 0 {
+		return
+	}
+	if msg.Role == "user" && s.Meta.FirstUser == "" && text != "" && !r.IsSidechain {
+		s.Meta.FirstUser = text
+		if !state.titleSet && (s.Meta.Title == "" || state.titleFallback) {
+			s.Meta.Title = cleanTitle(text)
+			state.titleFallback = false
+		}
+	}
+	if msg.Role == "assistant" {
+		for _, b := range blocks {
+			if b.Type == "text" && b.Text != "" {
+				s.Meta.LastAssistant = b.Text
+			}
+		}
+		mergeAssistant(s, msg, blocks, &r, state.seenAssistant, state.blockKeys)
+		return
+	}
+	s.Messages = append(s.Messages, msg)
+}
+
+func (s *Session) finalize(state *parseState) {
 	if s.Meta.Title == "" {
 		s.Meta.Title = "会话 " + shortID(s.Meta.ID)
+		state.titleFallback = true
 	}
 	s.Meta.MessageCount = len(s.Messages)
-	return s, nil
+}
+
+// scanCompleteLines parses only newline-terminated records. A trailing partial
+// JSONL write is left for the next call instead of being half-parsed. The
+// returned count is the number of bytes consumed, including newlines.
+func scanCompleteLines(r io.Reader, fn func([]byte)) int64 {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	sc.Split(splitCompleteLines)
+	var consumed int64
+	for sc.Scan() {
+		line := sc.Bytes()
+		consumed += int64(len(line)) + 1
+		fn(line)
+	}
+	return consumed
+}
+
+func splitCompleteLines(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if i := bytes.IndexByte(data, '\n'); i >= 0 {
+		return i + 1, data[:i], nil
+	}
+	return 0, nil, nil
 }
 
 func mergeAssistant(s *Session, msg protocol.Message, blocks []protocol.Block, r *record, byID map[string]int, keys map[string]int) {

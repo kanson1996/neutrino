@@ -5,7 +5,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "build": "node scripts/build-web.mjs"
+    "build": "node scripts/build-web.mjs",
+    "test:web": "node --test web/test/message-signature.test.js"
   },
   "devDependencies": {
     "@xterm/addon-fit": "^0.10.0",

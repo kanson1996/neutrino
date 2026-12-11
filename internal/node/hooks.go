@@ -29,6 +29,12 @@ var hookEvents = []string{
 
 const hookMarker = "neutrino-hook-v1"
 
+const (
+	bodyPermission = "Claude 需要你确认一个操作"
+	bodyIdle       = "Claude 在等你"
+	bodyDone       = "本轮已完成，可以继续安排下一步"
+)
+
 func (m *Manager) HandleHook(h HookInput) *protocol.Notification {
 	sid := h.SessionID
 	if sid == "" && h.TranscriptPath != "" {
@@ -49,22 +55,30 @@ func (m *Manager) HandleHook(h HookInput) *protocol.Notification {
 			status = protocol.StatusWaiting
 			kind = "permission"
 			title = "需要你的确认"
+			body = bodyPermission
 		} else {
 			status = protocol.StatusIdle
 			kind = "idle"
 			title = "Claude 在等你"
+			body = bodyIdle
 		}
-		body = strings.TrimSpace(h.Message)
-		if body == "" {
-			body = "Claude 需要你回到会话"
+		// Notification bodies pass through browser push services. Keep the
+		// default generic; only include Claude's message with an explicit
+		// node-side opt-in.
+		if m.cfg.NotifyIncludeSummary {
+			if msg := strings.TrimSpace(h.Message); msg != "" {
+				body = msg
+			}
 		}
 	case "Stop":
 		status = protocol.StatusIdle
 		kind = "done"
 		title = "任务完成"
-		body = m.LastAssistantText(sid)
-		if body == "" {
-			body = "本轮已完成，可以继续安排下一步"
+		body = bodyDone
+		if m.cfg.NotifyIncludeSummary {
+			if summary := m.LastAssistantText(sid); summary != "" {
+				body = summary
+			}
 		}
 	case "SessionEnd":
 		status = protocol.StatusEnded

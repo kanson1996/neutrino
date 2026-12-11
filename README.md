@@ -151,6 +151,14 @@ hub.example.com {
 }
 ```
 
+If the hub is behind a reverse proxy, add the proxy's address to `trusted_proxies` in `hub.json` (or pass `--trusted-proxies` to `hub init`) so login rate limiting sees the real client IP:
+
+```json
+"trusted_proxies": ["127.0.0.1/32"]
+```
+
+Only `X-Forwarded-For` from these peers is honored; leave the list empty when clients connect directly to the hub.
+
 ### Option C: Internal network / Tailscale only
 
 Bind `--listen` to an internal address or `127.0.0.1`, and access it via Tailscale Serve / your company VPN. Web Push requires a secure context; Tailscale HTTPS domains work.
@@ -231,7 +239,7 @@ curl -fsSL https://hub.example.com/install.sh | sh -s -- --code CODE --auto-upda
 ## CLI
 
 ```
-neu hub init [--listen ...] [--public-url ...] [--domain ...] [--password ...] [--force]
+neu hub init [--listen ...] [--public-url ...] [--domain ...] [--trusted-proxies ...] [--password ...] [--force]
 neu hub serve [--config ...]
 neu hub passwd [--config ...]
 neu node join --hub URL --code CODE [--name ...] [--roots ...] [--claude-dir ...]
@@ -256,6 +264,7 @@ The hub config holds the Argon2id admin hash, cookie secret, and VAPID keys; the
 
 - Web Push: enable under "Me → Push notifications"; iOS requires 16.4+ and the PWA added to the home screen.
 - Bark: set `bark_url` in `hub.json` (for example `https://api.day.app/YOUR_KEY`).
+- Notification bodies are generic status text by default and contain no assistant reply, code, or file path. To include the last assistant summary (Stop) or the hook message (permission/idle) as the body, set `"notify_include_summary": true` in `node.json`. The body then passes through your browser push service and, if configured, your Bark server.
 - Notifications come from Claude Code hooks; even if you run `claude` directly over SSH, they arrive as long as the hooks are installed under that user.
 - On "waiting for confirmation", neutrino captures the last few terminal lines and parses the numbered options; if parsing fails, it shows only the terminal and number keys — it does not guess.
 
@@ -320,7 +329,7 @@ scripts/                  build and icon scripts
 - A public hub is equivalent to a public SSH entry point. Use HTTPS and a strong password, and put it behind Tailscale / a company VPN whenever possible.
 - Nodes run as your Unix user; terminals inherit all of that user's privileges (including sudo). Tighten permissions in production.
 - Every Claude permission prompt requires a manual choice; neutrino never approves automatically. `bypassPermissions` should only be used in isolated environments.
-- Web Push payloads pass through browser push services; by default only the title and a short body are sent, never code content.
+- Web Push payloads pass through browser push services. By default the notification body is fixed status text; assistant replies, code, and file paths are not sent. If you opt in with `notify_include_summary`, the body can include Claude's summary or a hook message and will pass through those third-party services (and your Bark server, if configured). Notification titles still include the node name and the prompt-derived session title.
 - On a shared server, each person needs their own Unix account and their own node; sharing a login means no session isolation.
 
 ## Known limitations

@@ -147,7 +147,7 @@ neutrino 会扫描 `~/.claude/projects/**/*.jsonl`。只要会话是原生 Claud
 
 - **iPhone / iPad**：iOS 16.4+，需要先把网页「添加到主屏幕」，再从主屏幕打开后启用通知。
 - **Android / 桌面**：Chrome / Edge / Safari 通常直接可用。
-- 通知内容默认只有机器、会话标题、简短原因，不发送代码正文。
+- 通知正文默认是固定状态文案（机器和会话标题仍会显示），不发送 Claude 回复或代码。需要把最后一段 Claude 总结/hook 消息作为正文时，在 `node.json` 设置 `"notify_include_summary": true`；正文会经过浏览器推送服务（以及配置的 Bark 服务器）。
 - 也支持 Bark：在 hub 配置 `hub.json` 中设置 `bark_url`，重启 hub 即可。
 
 ## 6. 日报

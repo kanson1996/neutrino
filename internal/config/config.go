@@ -11,16 +11,17 @@ import (
 const DefaultHubListen = "127.0.0.1:8787"
 
 type HubConfig struct {
-	Listen          string `json:"listen"`
-	PublicURL       string `json:"public_url"`
-	Domain          string `json:"domain,omitempty"`
-	DataDir         string `json:"data_dir"`
-	AdminHash       string `json:"admin_password_hash"`
-	CookieSecret    string `json:"cookie_secret"`
-	VAPIDPublicKey  string `json:"vapid_public_key"`
-	VAPIDPrivateKey string `json:"vapid_private_key"`
-	BarkURL         string `json:"bark_url,omitempty"`
-	Owner           string `json:"owner,omitempty"`
+	Listen          string   `json:"listen"`
+	PublicURL       string   `json:"public_url"`
+	Domain          string   `json:"domain,omitempty"`
+	DataDir         string   `json:"data_dir"`
+	AdminHash       string   `json:"admin_password_hash"`
+	CookieSecret    string   `json:"cookie_secret"`
+	VAPIDPublicKey  string   `json:"vapid_public_key"`
+	VAPIDPrivateKey string   `json:"vapid_private_key"`
+	BarkURL         string   `json:"bark_url,omitempty"`
+	Owner           string   `json:"owner,omitempty"`
+	TrustedProxies  []string `json:"trusted_proxies,omitempty"`
 }
 
 type NodeConfig struct {
@@ -36,6 +37,10 @@ type NodeConfig struct {
 	HookToken    string   `json:"hook_token"`
 	AllowedRoots []string `json:"allowed_roots"`
 	AutoUpdate   bool     `json:"auto_update,omitempty"`
+	// NotifyIncludeSummary opts in to putting Claude's summary (Stop) or the
+	// hook message (Notification) into push notification bodies. It is off by
+	// default because push payloads pass through third-party services.
+	NotifyIncludeSummary bool `json:"notify_include_summary,omitempty"`
 }
 
 func ConfigDir() string {

@@ -1,0 +1,292 @@
+package transcript
+
+import (
+	"hash/fnv"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kanson1996/neutrino/internal/protocol"
+)
+
+const (
+	defaultCacheEntries  = 8
+	headFingerprintBytes = 4096
+	tailFingerprintBytes = 512
+)
+
+// Cache keeps parsed transcripts in memory and appends only the bytes written
+// since the previous call. Claude streams replies by appending JSONL records,
+// so re-reading a multi-megabyte transcript every poll is wasted work. Entries
+// are bounded with a small LRU; a truncated or replaced file falls back to a
+// full parse.
+type Cache struct {
+	mu      sync.Mutex
+	entries map[string]*cacheEntry
+	max     int
+	tick    uint64
+}
+
+type cacheEntry struct {
+	mu      sync.Mutex
+	sess    *Session
+	state   *parseState
+	info    os.FileInfo
+	size    int64
+	mtime   time.Time
+	offset  int64
+	headLen int
+	headSum uint64
+	tailLen int
+	tailSum uint64
+
+	lastUsed   uint64 // guarded by Cache.mu
+	fullParses int    // guarded by cacheEntry.mu; used by tests
+}
+
+func NewCache(max int) *Cache {
+	if max <= 0 {
+		max = defaultCacheEntries
+	}
+	return &Cache{entries: map[string]*cacheEntry{}, max: max}
+}
+
+func (c *Cache) get(path string) (*cacheEntry, error) {
+	c.mu.Lock()
+	e := c.entries[path]
+	if e == nil {
+		e = &cacheEntry{}
+		c.entries[path] = e
+	}
+	c.tick++
+	e.lastUsed = c.tick
+	c.evictLocked()
+	c.mu.Unlock()
+
+	if err := e.refresh(path); err != nil {
+		c.mu.Lock()
+		if c.entries[path] == e {
+			delete(c.entries, path)
+		}
+		c.mu.Unlock()
+		return nil, err
+	}
+	return e, nil
+}
+
+func (c *Cache) evictLocked() {
+	for len(c.entries) > c.max {
+		var oldestKey string
+		var oldest *cacheEntry
+		for key, e := range c.entries {
+			if oldest == nil || e.lastUsed < oldest.lastUsed {
+				oldestKey, oldest = key, e
+			}
+		}
+		delete(c.entries, oldestKey)
+	}
+}
+
+// Messages returns a copy of the last limit messages, or all when limit <= 0.
+func (c *Cache) Messages(path string, limit int) ([]protocol.Message, error) {
+	e, err := c.get(path)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	msgs := e.sess.Messages
+	if limit > 0 && len(msgs) > limit {
+		msgs = msgs[len(msgs)-limit:]
+	}
+	return cloneMessages(msgs), nil
+}
+
+// LastAssistantText shares the parse cache with Messages, so hook handling and
+// the chat poll do not each reparse the whole file.
+func (c *Cache) LastAssistantText(path string) (string, error) {
+	e, err := c.get(path)
+	if err != nil {
+		return "", err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i := len(e.sess.Messages) - 1; i >= 0; i-- {
+		if e.sess.Messages[i].Role != "assistant" {
+			continue
+		}
+		for _, b := range e.sess.Messages[i].Blocks {
+			if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+				return b.Text, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func (e *cacheEntry) refresh(path string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+
+	full := func() error {
+		sess, state, offset, err := parseAll(f, st, path)
+		if err != nil {
+			return err
+		}
+		e.sess, e.state, e.offset = sess, state, offset
+		e.info = st
+		e.size = st.Size()
+		e.mtime = st.ModTime()
+		e.fullParses++
+		e.setHead(f, st.Size())
+		e.setTail(f, offset)
+		return nil
+	}
+
+	if e.sess == nil || e.info == nil || !os.SameFile(e.info, st) {
+		return full()
+	}
+	// A shorter file means truncation (or a partial tail was rolled back).
+	// Reparse from scratch rather than append stale state.
+	if st.Size() < e.size {
+		return full()
+	}
+	if st.Size() == e.size && st.ModTime().Equal(e.mtime) {
+		return nil
+	}
+	// mtime changed or the size grew: verify that the already-consumed prefix
+	// still matches before appending. This catches in-place rewrites/reversions
+	// that keep the same length.
+	if !e.fingerprintOK(f, st.Size()) {
+		return full()
+	}
+	if st.Size() == e.offset {
+		e.info = st
+		e.size = st.Size()
+		e.mtime = st.ModTime()
+		return nil
+	}
+
+	sr := io.NewSectionReader(f, e.offset, st.Size()-e.offset)
+	consumed := scanCompleteLines(sr, func(line []byte) {
+		e.sess.applyLine(line, e.state)
+	})
+	e.offset += consumed
+	e.sess.finalize(e.state)
+	e.info = st
+	e.size = st.Size()
+	e.mtime = st.ModTime()
+	if consumed > 0 {
+		e.setTail(f, e.offset)
+	}
+	return nil
+}
+
+func (e *cacheEntry) setHead(f *os.File, size int64) {
+	n := int64(headFingerprintBytes)
+	if size < n {
+		n = size
+	}
+	if n <= 0 {
+		e.headLen, e.headSum = 0, 0
+		return
+	}
+	sum, err := hashSection(f, 0, n)
+	if err != nil {
+		e.headLen, e.headSum = 0, 0
+		return
+	}
+	e.headLen, e.headSum = int(n), sum
+}
+
+func (e *cacheEntry) setTail(f *os.File, offset int64) {
+	n := int64(tailFingerprintBytes)
+	if offset < n {
+		n = offset
+	}
+	if n <= 0 {
+		e.tailLen, e.tailSum = 0, 0
+		return
+	}
+	sum, err := hashSection(f, offset-n, n)
+	if err != nil {
+		e.tailLen, e.tailSum = 0, 0
+		return
+	}
+	e.tailLen, e.tailSum = int(n), sum
+}
+
+func (e *cacheEntry) fingerprintOK(f *os.File, size int64) bool {
+	if e.headLen > 0 {
+		if size < int64(e.headLen) {
+			return false
+		}
+		sum, err := hashSection(f, 0, int64(e.headLen))
+		if err != nil || sum != e.headSum {
+			return false
+		}
+	}
+	if e.tailLen > 0 {
+		if size < e.offset {
+			return false
+		}
+		sum, err := hashSection(f, e.offset-int64(e.tailLen), int64(e.tailLen))
+		if err != nil || sum != e.tailSum {
+			return false
+		}
+	}
+	return true
+}
+
+func hashSection(f *os.File, start, length int64) (uint64, error) {
+	h := fnv.New64a()
+	if _, err := io.Copy(h, io.NewSectionReader(f, start, length)); err != nil {
+		return 0, err
+	}
+	return h.Sum64(), nil
+}
+
+func cloneMessages(messages []protocol.Message) []protocol.Message {
+	if messages == nil {
+		return nil
+	}
+	out := make([]protocol.Message, len(messages))
+	for i, msg := range messages {
+		out[i] = msg
+		if msg.Blocks != nil {
+			out[i].Blocks = make([]protocol.Block, len(msg.Blocks))
+			copy(out[i].Blocks, msg.Blocks)
+			for j := range msg.Blocks {
+				if msg.Blocks[j].Input != nil {
+					out[i].Blocks[j].Input = append([]byte(nil), msg.Blocks[j].Input...)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// entryStats exposes cache internals to package tests without exporting them.
+func (c *Cache) entryStats(path string) (fullParses int, offset, size int64) {
+	c.mu.Lock()
+	e := c.entries[path]
+	c.mu.Unlock()
+	if e == nil {
+		return 0, 0, 0
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.fullParses, e.offset, e.size
+}

@@ -23,12 +23,13 @@ import (
 )
 
 type Manager struct {
-	cfg     *config.NodeConfig
-	tmux    *tmux.Client
-	state   *stateStore
-	data    string
-	mu      sync.RWMutex
-	overlay map[string]string
+	cfg         *config.NodeConfig
+	tmux        *tmux.Client
+	state       *stateStore
+	data        string
+	transcripts *transcript.Cache
+	mu          sync.RWMutex
+	overlay     map[string]string
 }
 
 type Terminal struct {
@@ -79,7 +80,8 @@ func NewManager(cfg *config.NodeConfig) (*Manager, error) {
 	}
 	return &Manager{
 		cfg: cfg, tmux: tmux.New(cfg.TmuxBin), state: st, data: data,
-		overlay: map[string]string{},
+		transcripts: transcript.NewCache(8),
+		overlay:     map[string]string{},
 	}, nil
 }
 
@@ -431,13 +433,9 @@ func (m *Manager) Messages(id string, limit int) ([]protocol.Message, error) {
 	if err != nil {
 		return []protocol.Message{}, nil
 	}
-	sess, err := transcript.ParseFile(path)
+	msgs, err := m.transcripts.Messages(path, limit)
 	if err != nil {
 		return nil, err
-	}
-	msgs := sess.Messages
-	if limit > 0 && len(msgs) > limit {
-		msgs = msgs[len(msgs)-limit:]
 	}
 	if msgs == nil {
 		msgs = []protocol.Message{}
@@ -606,21 +604,11 @@ func (m *Manager) LastAssistantText(id string) string {
 	if err != nil {
 		return ""
 	}
-	sess, err := transcript.ParseFile(path)
+	text, err := m.transcripts.LastAssistantText(path)
 	if err != nil {
 		return ""
 	}
-	for i := len(sess.Messages) - 1; i >= 0; i-- {
-		if sess.Messages[i].Role != "assistant" {
-			continue
-		}
-		for _, b := range sess.Messages[i].Blocks {
-			if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
-				return truncate(b.Text, 240)
-			}
-		}
-	}
-	return ""
+	return truncate(text, 240)
 }
 
 func (m *Manager) mustScan() []transcript.SessionMeta {
