@@ -38,8 +38,16 @@ type Node struct {
 	termMu    sync.Mutex
 	terminals map[string]*Terminal
 
-	upgrading atomic.Bool
+	upgrading     atomic.Bool
+	notifyDropped atomic.Uint64
 }
+
+const (
+	notifyDropLogEvery   = 100
+	stableConnectionTime = 60 * time.Second
+	minReconnectBackoff  = time.Second
+	maxReconnectBackoff  = 30 * time.Second
+)
 
 type hubConn struct {
 	ws      *websocket.Conn
@@ -61,14 +69,17 @@ func New(cfg *config.NodeConfig) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Node{
+	n := &Node{
 		cfg: cfg, mgr: mgr, claudeVer: commandVersion(cfg.ClaudeBin),
 		events:    make(chan *protocol.Envelope, 128),
 		terminals: map[string]*Terminal{},
-	}, nil
+	}
+	mgr.SetNotifier(n.enqueueNotification)
+	return n, nil
 }
 
 func (n *Node) Run(ctx context.Context) error {
+	defer func() { _ = n.mgr.Close() }()
 	ln, err := listenHook(n.cfg.HookListen)
 	if err != nil {
 		return fmt.Errorf("hook listener %s: %w", n.cfg.HookListen, err)
@@ -86,24 +97,45 @@ func (n *Node) Run(ctx context.Context) error {
 
 	go n.eventLoop(ctx)
 
-	backoff := time.Second
+	backoff := minReconnectBackoff
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
+		started := time.Now()
 		if err := n.runHub(ctx); err != nil {
 			log.Printf("hub connection: %v", err)
 		}
 		n.clearHub()
+		connectedFor := time.Since(started)
+		if connectedFor >= stableConnectionTime {
+			// A long-lived connection that drops should reconnect promptly;
+			// only a run of short-lived failures backs off exponentially.
+			backoff = minReconnectBackoff
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-time.After(backoff):
 		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-		}
+		backoff = nextBackoff(backoff, connectedFor, stableConnectionTime)
 	}
+}
+
+// nextBackoff computes the delay before the following attempt. A stable
+// connection resets to the minimum; consecutive failures double up to the cap.
+func nextBackoff(current, connectedFor, stableAfter time.Duration) time.Duration {
+	if connectedFor >= stableAfter {
+		return minReconnectBackoff
+	}
+	if current < minReconnectBackoff {
+		current = minReconnectBackoff
+	}
+	current *= 2
+	if current > maxReconnectBackoff {
+		current = maxReconnectBackoff
+	}
+	return current
 }
 
 func (n *Node) handleHookHTTP(w http.ResponseWriter, r *http.Request) {
@@ -121,16 +153,33 @@ func (n *Node) handleHookHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if note := n.mgr.HandleHook(h); note != nil {
-		raw, _ := json.Marshal(note)
-		env := &protocol.Envelope{Type: "event", Event: "notification", Data: raw}
-		select {
-		case n.events <- env:
-		default:
-			log.Printf("notification queue full; dropping %s", note.ID)
-		}
+		n.enqueueNotification(note)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+// enqueueNotification is the single path for notifications heading to the hub.
+// The queue is bounded and deliberately drops rather than blocking hook calls,
+// but drops are counted and logged (first and every notifyDropLogEvery) so they
+// are visible in metrics instead of vanishing.
+func (n *Node) enqueueNotification(note *protocol.Notification) {
+	if note == nil {
+		return
+	}
+	raw, err := json.Marshal(note)
+	if err != nil {
+		log.Printf("marshal notification %s: %v", note.ID, err)
+		return
+	}
+	select {
+	case n.events <- &protocol.Envelope{Type: "event", Event: "notification", Data: raw}:
+	default:
+		dropped := n.notifyDropped.Add(1)
+		if dropped == 1 || dropped%notifyDropLogEvery == 0 {
+			log.Printf("notification queue full; dropped %d notifications so far (last %s)", dropped, note.ID)
+		}
+	}
 }
 
 func (n *Node) eventLoop(ctx context.Context) {
@@ -291,7 +340,7 @@ func (n *Node) handleRequest(ctx context.Context, hc *hubConn, env *protocol.Env
 	case protocol.MethodDigest:
 		var p protocol.DigestParams
 		if err = json.Unmarshal(env.Params, &p); err == nil {
-			result, err = n.mgr.Digest(p)
+			result, err = n.mgr.Digest(ctx, p)
 		}
 	case protocol.MethodReport:
 		var p protocol.ReportParams
@@ -404,6 +453,7 @@ func (n *Node) sessionCount() int {
 func (n *Node) metrics() protocol.Metrics {
 	m := collectMetrics(n.cfg, n.sessionCount())
 	m.ClaudeVer = n.claudeVer
+	m.NotifyDropped = n.notifyDropped.Load()
 	return m
 }
 

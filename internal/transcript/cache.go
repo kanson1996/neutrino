@@ -104,6 +104,20 @@ func (c *Cache) Messages(path string, limit int) ([]protocol.Message, error) {
 	return cloneMessages(msgs), nil
 }
 
+// Session returns a snapshot of the parsed transcript. Daily-report digests use
+// it so collecting facts for many sessions reuses the incremental cache instead
+// of reparsing every file from disk. The snapshot is deep-copied and safe to
+// read after the cache entry is refreshed or evicted.
+func (c *Cache) Session(path string) (*Session, error) {
+	e, err := c.get(path)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return &Session{Meta: e.sess.Meta, Messages: cloneMessages(e.sess.Messages)}, nil
+}
+
 // LastAssistantText shares the parse cache with Messages, so hook handling and
 // the chat poll do not each reparse the whole file.
 func (c *Cache) LastAssistantText(path string) (string, error) {
@@ -180,9 +194,15 @@ func (e *cacheEntry) refresh(path string) error {
 	}
 
 	sr := io.NewSectionReader(f, e.offset, st.Size()-e.offset)
-	consumed := scanCompleteLines(sr, func(line []byte) {
+	consumed, err := scanCompleteLines(sr, func(line []byte) {
 		e.sess.applyLine(line, e.state)
 	})
+	if err != nil {
+		// Keep the previous offset/size/mtime untouched and let Cache.get drop
+		// this entry, so the next call retries from a clean full parse instead
+		// of treating the error as EOF and freezing the transcript.
+		return err
+	}
 	e.offset += consumed
 	e.sess.finalize(e.state)
 	e.info = st
@@ -276,6 +296,21 @@ func cloneMessages(messages []protocol.Message) []protocol.Message {
 		}
 	}
 	return out
+}
+
+// Parses reports how many full parses the cache has performed for path. Callers
+// use it to confirm that repeated reads (for example daily-report digests)
+// reuse the incremental cache instead of re-reading the file.
+func (c *Cache) Parses(path string) int {
+	c.mu.Lock()
+	e := c.entries[path]
+	c.mu.Unlock()
+	if e == nil {
+		return 0
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.fullParses
 }
 
 // entryStats exposes cache internals to package tests without exporting them.

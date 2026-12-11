@@ -3,17 +3,31 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os/exec"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kanson1996/neutrino/internal/protocol"
 	"github.com/kanson1996/neutrino/internal/transcript"
 )
 
-func (m *Manager) Digest(p protocol.DigestParams) (protocol.DigestResult, error) {
-	from, to, err := parseRange(p.From, p.To)
+// Digest facts collection used to parse every transcript from scratch and run
+// two git commands per session serially. The budget bounds the whole node call
+// so one huge day cannot outlive the hub's facts timeout; anything cut off is
+// reported as "事实不完整" rather than silently omitted.
+var (
+	digestGitBin     = "git"
+	digestGitWorkers = 4
+	digestBudget     = 12 * time.Second
+	digestGitTimeout = 2 * time.Second
+)
+
+func (m *Manager) Digest(ctx context.Context, p protocol.DigestParams) (protocol.DigestResult, error) {
+	from, to, err := parseRange(p)
 	if err != nil {
 		return protocol.DigestResult{}, err
 	}
@@ -23,6 +37,7 @@ func (m *Manager) Digest(p protocol.DigestParams) (protocol.DigestResult, error)
 	}
 	res := protocol.DigestResult{NodeID: m.cfg.NodeID, NodeName: m.cfg.Name}
 	seen := map[string]bool{}
+	var matched []transcript.SessionMeta
 	for _, meta := range metas {
 		if meta.LastActive < from.UnixMilli() || meta.LastActive > to.UnixMilli() {
 			continue
@@ -31,12 +46,70 @@ func (m *Manager) Digest(p protocol.DigestParams) (protocol.DigestResult, error)
 			continue
 		}
 		seen[meta.ID] = true
-		sess, err := transcript.ParseFile(meta.Path)
+		matched = append(matched, meta)
+	}
+
+	bctx, cancel := context.WithTimeout(ctx, digestBudget)
+	defer cancel()
+
+	// Parsing goes through the shared transcript cache, so a session that was
+	// just open in the UI (or digests for overlapping ranges) is not reparsed.
+	sessions := make([]*transcript.Session, 0, len(matched))
+	for i, meta := range matched {
+		if bctx.Err() != nil {
+			res.Warnings = append(res.Warnings,
+				fmt.Sprintf("事实不完整：采集超时，%d 个会话未处理", len(matched)-i))
+			break
+		}
+		sess, err := m.transcripts.Session(meta.Path)
 		if err != nil {
-			res.Warnings = append(res.Warnings, "无法读取会话 "+meta.ID)
+			res.Warnings = append(res.Warnings, "无法读取会话 "+meta.ID+"："+err.Error())
 			continue
 		}
-		d := summarizeSession(sess)
+		sessions = append(sessions, sess)
+	}
+
+	type digestEntry struct {
+		d          protocol.SessionDigest
+		incomplete bool
+	}
+	entries := make([]digestEntry, len(sessions))
+	if len(sessions) > 0 {
+		workers := digestGitWorkers
+		if workers > len(sessions) {
+			workers = len(sessions)
+		}
+		if workers < 1 {
+			workers = 1
+		}
+		jobs := make(chan int)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					d, incomplete := summarizeSession(bctx, sessions[i])
+					entries[i] = digestEntry{d: d, incomplete: incomplete}
+				}
+			}()
+		}
+		for i := range sessions {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+	}
+
+	for _, e := range entries {
+		d := e.d
+		if e.incomplete {
+			label := d.Title
+			if label == "" {
+				label = d.SessionID
+			}
+			res.Warnings = append(res.Warnings, "事实不完整："+label+" 的 git 信息采集超时")
+		}
 		if len(d.UserPrompts) == 0 && len(d.Summaries) == 0 && len(d.Tools) == 0 && len(d.GitLog) == 0 {
 			continue
 		}
@@ -46,7 +119,7 @@ func (m *Manager) Digest(p protocol.DigestParams) (protocol.DigestResult, error)
 	return res, nil
 }
 
-func summarizeSession(sess *transcript.Session) protocol.SessionDigest {
+func summarizeSession(ctx context.Context, sess *transcript.Session) (protocol.SessionDigest, bool) {
 	d := protocol.SessionDigest{SessionID: sess.Meta.ID, Cwd: sess.Meta.Cwd, Title: sess.Meta.Title}
 	files := map[string]bool{}
 	commands := map[string]bool{}
@@ -102,11 +175,11 @@ func summarizeSession(sess *transcript.Session) protocol.SessionDigest {
 	if len(d.Summaries) > 3 {
 		d.Summaries = d.Summaries[len(d.Summaries)-3:]
 	}
+	incomplete := false
 	if sess.Meta.Cwd != "" {
-		d.GitLog = gitLog(sess.Meta.Cwd, sess.Meta.LastActive)
-		d.GitDiffstat = gitDiffstat(sess.Meta.Cwd)
+		d.GitLog, d.GitDiffstat, incomplete = gitFacts(ctx, sess.Meta.Cwd, sess.Meta.LastActive)
 	}
-	return d
+	return d, incomplete
 }
 
 func toolInfo(b protocol.Block) string {
@@ -125,9 +198,21 @@ func toolInfo(b protocol.Block) string {
 	return ""
 }
 
-func parseRange(from, to string) (time.Time, time.Time, error) {
+func parseRange(p protocol.DigestParams) (time.Time, time.Time, error) {
+	// New hubs send explicit boundaries computed in the hub's timezone. Prefer
+	// them so a node in UTC does not report a different calendar day.
+	if p.FromMS != nil && p.ToMS != nil {
+		start, end := time.UnixMilli(*p.FromMS), time.UnixMilli(*p.ToMS)
+		if end.Before(start) {
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid digest range: end is before start")
+		}
+		return start, end, nil
+	}
+	// Backward compatibility: older hubs only send YYYY-MM-DD, interpreted in
+	// the node's local timezone as before.
 	loc := time.Local
 	now := time.Now().In(loc)
+	from, to := p.From, p.To
 	if from == "" {
 		from = now.Format("2006-01-02")
 	}
@@ -167,13 +252,34 @@ func sortedKeys(m map[string]bool, limit int) []string {
 	return out
 }
 
-func gitLog(cwd string, around int64) []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+func gitFacts(ctx context.Context, cwd string, around int64) ([]string, string, bool) {
+	log, logErr := gitLog(ctx, cwd, around)
+	if gitTimedOut(logErr) {
+		return nil, "", true
+	}
+	diffstat, diffErr := gitDiffstat(ctx, cwd)
+	if gitTimedOut(diffErr) {
+		return log, "", true
+	}
+	return log, diffstat, false
+}
+
+// gitTimedOut reports whether a git error came from the per-command timeout as
+// well as the overall digest budget; both mean the facts are incomplete.
+func gitTimedOut(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
+func gitLog(ctx context.Context, cwd string, around int64) ([]string, error) {
+	cctx, cancel := context.WithTimeout(ctx, digestGitTimeout)
 	defer cancel()
 	since := time.UnixMilli(around).Add(-24 * time.Hour).Format(time.RFC3339)
-	out, err := exec.CommandContext(ctx, "git", "-C", cwd, "log", "--since="+since, "--oneline", "-8").Output()
+	out, err := exec.CommandContext(cctx, digestGitBin, "-C", cwd, "log", "--since="+since, "--oneline", "-8").Output()
 	if err != nil {
-		return nil
+		if cctx.Err() != nil {
+			return nil, cctx.Err()
+		}
+		return nil, err
 	}
 	var lines []string
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -181,15 +287,18 @@ func gitLog(cwd string, around int64) []string {
 			lines = append(lines, line)
 		}
 	}
-	return lines
+	return lines, nil
 }
 
-func gitDiffstat(cwd string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+func gitDiffstat(ctx context.Context, cwd string) (string, error) {
+	cctx, cancel := context.WithTimeout(ctx, digestGitTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", "-C", cwd, "diff", "--stat").Output()
+	out, err := exec.CommandContext(cctx, digestGitBin, "-C", cwd, "diff", "--stat").Output()
 	if err != nil {
-		return ""
+		if cctx.Err() != nil {
+			return "", cctx.Err()
+		}
+		return "", err
 	}
-	return cleanFact(string(out), 500)
+	return cleanFact(string(out), 500), nil
 }

@@ -157,10 +157,34 @@ func (s *Store) DeleteNode(id string) error {
 }
 
 func (s *Store) PutSession(sess protocol.SessionInfo) error {
-	if sess.NodeID == "" {
-		return fmt.Errorf("session node id is required")
+	return s.PutSessions([]protocol.SessionInfo{sess})
+}
+
+// PutSessions writes all session records in one bbolt transaction. The hub
+// refreshes a node's whole session list on every poll; committing them one by
+// one forced an fsync per session.
+func (s *Store) PutSessions(sessions []protocol.SessionInfo) error {
+	if len(sessions) == 0 {
+		return nil
 	}
-	return s.put(bucketSessions, []byte(sess.NodeID+"/"+sess.ID), sess)
+	for _, sess := range sessions {
+		if sess.NodeID == "" {
+			return fmt.Errorf("session node id is required")
+		}
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSessions)
+		for _, sess := range sessions {
+			raw, err := json.Marshal(sess)
+			if err != nil {
+				return err
+			}
+			if err := b.Put([]byte(sess.NodeID+"/"+sess.ID), raw); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Store) ListSessions(nodeID string) ([]protocol.SessionInfo, error) {
@@ -364,8 +388,22 @@ func (s *Store) GetReportSettings() (ReportSettings, error) {
 }
 
 func (s *Store) SaveEnrollCode(codeHash string, expiry time.Time) error {
+	now := time.Now()
 	return s.db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketCodes).Put([]byte(codeHash), []byte(expiry.UTC().Format(time.RFC3339)))
+		b := tx.Bucket(bucketCodes)
+		// Enrollment codes are one-time credentials. Drop expired ones on every
+		// save so the bucket cannot grow without bound when codes are issued but
+		// never used.
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			exp, err := time.Parse(time.RFC3339, string(v))
+			if err != nil || !now.Before(exp) {
+				if err := c.Delete(); err != nil {
+					return err
+				}
+			}
+		}
+		return b.Put([]byte(codeHash), []byte(expiry.UTC().Format(time.RFC3339)))
 	})
 }
 

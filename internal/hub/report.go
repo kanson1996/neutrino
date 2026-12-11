@@ -46,7 +46,10 @@ func (s *Server) handleGenerateReport(w http.ResponseWriter, r *http.Request) {
 		Prompt   string `json:"prompt"`
 		Model    string `json:"model"`
 	}
-	_ = decodeJSON(r, &body)
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
 	date := strings.TrimSpace(body.Date)
 	if date == "" {
 		date = time.Now().Format("2006-01-02")
@@ -144,9 +147,27 @@ func (s *Server) handleReportJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// digestParamsForDate converts a hub-local date into explicit day boundaries.
+// The node may run in a different timezone; sending milliseconds makes both
+// sides agree on exactly which 24 hours the report covers.
+func digestParamsForDate(date string) (protocol.DigestParams, error) {
+	start, err := time.ParseInLocation("2006-01-02", date, time.Local)
+	if err != nil {
+		return protocol.DigestParams{}, err
+	}
+	// AddDate is DST-safe; 24h arithmetic can land on 23:00 or 01:00.
+	end := start.AddDate(0, 0, 1).Add(-time.Millisecond)
+	fromMS, toMS := start.UnixMilli(), end.UnixMilli()
+	return protocol.DigestParams{From: date, To: date, FromMS: &fromMS, ToMS: &toMS}, nil
+}
+
 // collectDigests asks every node for the facts of one day. Offline nodes are
 // reported as warnings instead of failing the whole report.
 func (s *Server) collectDigests(ctx context.Context, date string) ([]protocol.DigestResult, []string) {
+	params, err := digestParamsForDate(date)
+	if err != nil {
+		return nil, []string{"日期无效：" + err.Error()}
+	}
 	records, err := s.st.ListNodes()
 	if err != nil {
 		return nil, []string{"读取机器列表失败：" + err.Error()}
@@ -168,7 +189,7 @@ func (s *Server) collectDigests(ctx context.Context, date string) ([]protocol.Di
 				return
 			}
 			var d protocol.DigestResult
-			err := s.reg.Call(ctx, rec.ID, protocol.MethodDigest, "", protocol.DigestParams{From: date, To: date}, &d)
+			err := s.reg.Call(ctx, rec.ID, protocol.MethodDigest, "", params, &d)
 			results[idx].digest, results[idx].err = d, err
 		}(i, records[i])
 	}

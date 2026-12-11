@@ -79,8 +79,10 @@ func (s *Server) sessionsForNode(ctx context.Context, nodeID string) ([]protocol
 		if err == nil {
 			for i := range sessions {
 				sessions[i].NodeID = nodeID
-				_ = s.st.PutSession(sessions[i])
 			}
+			// One transaction for the node's whole list: this runs on every
+			// sessions poll and used to fsync once per session.
+			_ = s.st.PutSessions(sessions)
 			sort.Slice(sessions, func(i, j int) bool { return sessions[i].LastActive > sessions[j].LastActive })
 			return sessions, nil
 		}
@@ -153,7 +155,10 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	nodeID, id := r.PathValue("node"), r.PathValue("id")
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	// The node waits up to 30s for Claude's TUI so it can report a trust
+	// dialog/timeout to the UI instead of typing into the dialog. Leave room
+	// for that wait plus the RPC round-trip.
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	var info protocol.SessionInfo
 	err := s.reg.Call(ctx, nodeID, protocol.MethodResumeSession, "", map[string]string{"session_id": id}, &info)

@@ -38,6 +38,9 @@ type Metrics struct {
 	DiskUsed  uint64 `json:"disk_used,omitempty"`
 	GPU       string `json:"gpu,omitempty"`
 	Sessions  int    `json:"sessions,omitempty"`
+	// NotifyDropped counts notifications lost because the node's outbound
+	// queue was full; it lets the hub surface silent event loss.
+	NotifyDropped uint64 `json:"notify_dropped,omitempty"`
 }
 
 type NodeHello struct {
@@ -134,6 +137,12 @@ type MessagesParams struct {
 type DigestParams struct {
 	From string `json:"from"`
 	To   string `json:"to"`
+	// FromMS/ToMS are explicit Unix-millisecond boundaries for the requested
+	// day, computed by the hub in its own timezone. They take precedence over
+	// From/To so nodes in another timezone report the hub's day, not theirs.
+	// Older nodes ignore them and fall back to local-date parsing.
+	FromMS *int64 `json:"from_ms,omitempty"`
+	ToMS   *int64 `json:"to_ms,omitempty"`
 }
 
 type ReportParams struct {

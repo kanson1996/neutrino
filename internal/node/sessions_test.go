@@ -48,6 +48,7 @@ file="$dir/$uuid.jsonl"
 cwd=$(pwd)
 printf '%s\n' '{"type":"assistant","sessionId":"'"$uuid"'","cwd":"'"$cwd"'","timestamp":"2026-12-05T10:00:00Z","uuid":"a1","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"fake ready"}]}}' > "$file"
 echo "fake ready in $cwd"
+echo '⏵⏵ auto mode on (shift+tab to cycle)'
 while IFS= read -r line; do
   printf '%s\n' '{"type":"user","sessionId":"'"$uuid"'","cwd":"'"$cwd"'","timestamp":"2026-12-05T10:00:01Z","uuid":"u1","message":{"role":"user","content":"hello"}}' >> "$file"
   printf '%s\n' '{"type":"assistant","sessionId":"'"$uuid"'","cwd":"'"$cwd"'","timestamp":"2026-12-05T10:00:02Z","uuid":"a2","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"收到"}]}}' >> "$file"
@@ -67,6 +68,7 @@ done
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = m.Close() })
 	defer func() {
 		_ = exec.Command("tmux", "kill-server").Run()
 	}()
@@ -159,6 +161,18 @@ func TestStartupDialogDetection(t *testing.T) {
 	if !startupDialogVisible(dialog) {
 		t.Fatal("trust dialog was not detected")
 	}
+	for _, localized := range []string{
+		"❯ 否，退出\n  是，信任此文件夹\n回车确认 · Esc 取消",
+		"このフォルダを信頼しますか\nEnter で確認 · Esc でキャンセル",
+		"¿Confiar en esta carpeta?\nEnter para confirmar · Esc para cancelar",
+	} {
+		if !startupDialogVisible(localized) {
+			t.Fatalf("localized trust dialog was not detected: %q", localized)
+		}
+	}
+	if startupDialogVisible("working on it\n") {
+		t.Fatal("unknown screen was treated as a dialog")
+	}
 	ready := "❯ Try \"fix typecheck errors\"\n⏵⏵ auto mode on (shift+tab to cycle)\n"
 	if startupDialogVisible(ready) {
 		t.Fatal("ready screen was mistaken for a dialog")
@@ -222,6 +236,7 @@ done
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = m.Close() })
 	defer func() { _ = exec.Command("tmux", "kill-server").Run() }()
 
 	info, err := m.Create(protocol.CreateSessionParams{Cwd: project, Title: "trust", Prompt: "hello"})
@@ -278,6 +293,7 @@ func TestResumeWithoutTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = m.Close() })
 	_, err = m.Resume("00000000-0000-4000-8000-000000000000")
 	if err == nil || !strings.Contains(err.Error(), "没有对话记录") {
 		t.Fatalf("expected a missing-transcript error, got %v", err)
@@ -322,6 +338,7 @@ done
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = m.Close() })
 	defer func() { _ = exec.Command("tmux", "kill-server").Run() }()
 
 	info, err := m.Resume(id)
@@ -408,6 +425,7 @@ func TestResumeRestoresOrphanedTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = m.Close() })
 	defer func() { _ = exec.Command("tmux", "kill-server").Run() }()
 
 	info, err := m.Resume(id)
@@ -479,6 +497,7 @@ func TestResumeRestoresOrphanedTranscriptOverMetadataStub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = m.Close() })
 	defer func() { _ = exec.Command("tmux", "kill-server").Run() }()
 
 	list, err := m.List()
@@ -559,6 +578,7 @@ func TestResumeReportsEarlyExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = m.Close() })
 	defer func() { _ = exec.Command("tmux", "kill-server").Run() }()
 
 	_, err = m.Resume(id)

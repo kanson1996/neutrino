@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -108,9 +109,61 @@ func (s *Server) nodeForToken(token string) (*store.NodeRecord, error) {
 	return node, nil
 }
 
+// nodePersistInterval throttles durable NodeRecord writes. Heartbeats arrive
+// every 15s, but almost all of them only refresh LastSeen/metrics that the UI
+// already reads from the live registry; fsyncing the node bucket every 15s is
+// pure write amplification.
+const nodePersistInterval = time.Minute
+
+type nodePersistThrottle struct {
+	mu       sync.Mutex
+	last     map[string]time.Time
+	interval time.Duration
+	now      func() time.Time
+}
+
+func newNodePersistThrottle() *nodePersistThrottle {
+	return &nodePersistThrottle{last: map[string]time.Time{}, interval: nodePersistInterval, now: time.Now}
+}
+
+func (t *nodePersistThrottle) clock() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
+}
+
+// allow reports whether this hello should be persisted. The first hello after
+// startup (or after forget) always wins so a newly enrolled node is durable
+// immediately.
+func (t *nodePersistThrottle) allow(nodeID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.clock()
+	for id, at := range t.last {
+		if now.Sub(at) >= t.interval {
+			delete(t.last, id)
+		}
+	}
+	if at, ok := t.last[nodeID]; ok && now.Sub(at) < t.interval {
+		return false
+	}
+	t.last[nodeID] = now
+	return true
+}
+
+func (t *nodePersistThrottle) forget(nodeID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.last, nodeID)
+}
+
 func (s *Server) handleNodeHello(nodeID string, hello protocol.NodeHello) {
 	node, err := s.st.GetNode(nodeID)
 	if err != nil {
+		// The node record was removed while its socket was still open.
+		s.nodeWrites.forget(nodeID)
+		s.updates.forgetPushed(nodeID)
 		return
 	}
 	node.Name = defaultName(hello.Name, node.Name)
@@ -121,7 +174,11 @@ func (s *Server) handleNodeHello(nodeID string, hello protocol.NodeHello) {
 	node.AutoUpdate = hello.AutoUpdate
 	node.Metrics = hello.Metrics
 	node.LastSeen = protocol.NowMillis()
-	_ = s.st.PutNode(node)
+	if s.nodeWrites.allow(nodeID) {
+		if err := s.st.PutNode(node); err != nil {
+			log.Printf("persist node %s: %v", nodeID, err)
+		}
+	}
 	if hello.AutoUpdate {
 		go s.pushNodeUpdate(nodeID, hello)
 	}

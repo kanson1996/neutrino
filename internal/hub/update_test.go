@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,7 +75,7 @@ func TestUpdateStatusAndNodeUpgrade(t *testing.T) {
 	if len(raw.Nodes) != 1 || !raw.Nodes[0].Update || !raw.Nodes[0].Carried {
 		t.Fatalf("node status: %+v", raw.Nodes)
 	}
-	resp2, err := client.Post(ts.URL+"/api/nodes/"+nodeID+"/update", "application/json", nil)
+	resp2, err := client.Post(ts.URL+"/api/nodes/"+nodeID+"/update", "application/json", strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)
 	}

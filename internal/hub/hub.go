@@ -52,6 +52,7 @@ type Server struct {
 	streams        *streamRegistry
 	jobs           *reportJobs
 	updates        *updateState
+	nodeWrites     *nodePersistThrottle
 }
 
 func New(cfg *config.HubConfig) (*Server, error) {
@@ -83,6 +84,7 @@ func New(cfg *config.HubConfig) (*Server, error) {
 		streams:        newStreamRegistry(),
 		jobs:           newReportJobs(),
 		updates:        newUpdateState(),
+		nodeWrites:     newNodePersistThrottle(),
 	}
 	s.push = NewPusher(cfg, st)
 	s.reg.SetHandlers(s.handleNodeEvent, s.handleNodeTerminal, s.handleNodeHello)

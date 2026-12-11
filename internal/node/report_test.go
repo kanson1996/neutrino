@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,7 +38,7 @@ func TestDigestExtractsFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	today := time.Now().Format("2006-01-02")
-	d, err := m.Digest(protocol.DigestParams{From: today, To: today})
+	d, err := m.Digest(context.Background(), protocol.DigestParams{From: today, To: today})
 	if err != nil {
 		t.Fatal(err)
 	}
