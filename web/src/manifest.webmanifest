@@ -1,7 +1,8 @@
 {
   "name": "neutrino",
   "short_name": "neutrino",
-  "description": "Claude Code 的遥控器",
+  "description": "Remote control for Claude Code",
+  "lang": "en",
   "start_url": "/#/",
   "scope": "/",
   "display": "standalone",

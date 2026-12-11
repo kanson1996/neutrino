@@ -7,7 +7,7 @@ self.addEventListener("push", (event) => {
   try { data = event.data ? event.data.json() : {}; } catch (_) {}
   const title = data.title || "neutrino";
   const options = {
-    body: data.body || "会话有新的进展",
+    body: data.body || "Your session has new activity",
     tag: data.tag || "neutrino",
     renotify: true,
     data: { url: data.url || "/" },

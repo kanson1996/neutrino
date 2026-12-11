@@ -4,6 +4,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { messageSignature } from "./message-signature.js";
 import { nextReconnectDelay } from "./reconnect.js";
+import { getLang, onLangChange, resolveLang, setLang, t } from "./i18n.js";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 
@@ -16,10 +17,7 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
 });
 
 const root = document.getElementById("app");
-const STATUS = {
-  running: "运行中", waiting: "等你确认", idle: "空闲",
-  ended: "已结束", failed: "异常", offline: "离线", unknown: "未知",
-};
+const STATUS_KEYS = new Set(["running", "waiting", "idle", "ended", "failed", "offline", "unknown"]);
 const S = {
   me: null, config: null, summary: null, unread: 0,
   cleanup: null, poll: null, pollBusy: false, session: null,
@@ -30,29 +28,49 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 }[c]));
 const md = (text) => DOMPurify.sanitize(marked.parse(text || ""));
-const statusText = (s) => STATUS[s] || STATUS.unknown;
-const statusClass = (s) => (STATUS[s] ? s : "unknown");
+const statusText = (s) => t("status." + (STATUS_KEYS.has(s) ? s : "unknown"));
+const statusClass = (s) => (STATUS_KEYS.has(s) ? s : "unknown");
+
+const locale = () => (getLang() === "zh" ? "zh-CN" : "en-US");
+const intlCache = new Map();
+const cachedIntl = (key, make) => {
+  if (!intlCache.has(key)) intlCache.set(key, make());
+  return intlCache.get(key);
+};
+const dateTimeFormat = (options) => cachedIntl(
+  locale() + "|" + JSON.stringify(options),
+  () => new Intl.DateTimeFormat(locale(), options),
+);
+const num = (value, options) => cachedIntl(
+  locale() + "|" + JSON.stringify(options || {}),
+  () => new Intl.NumberFormat(locale(), options),
+).format(value);
+const relativeTime = (value, unit) => cachedIntl(
+  locale() + "|rtf",
+  () => new Intl.RelativeTimeFormat(locale(), { numeric: "auto" }),
+).format(value, unit);
+
 const fmtTime = (ms) => {
   if (!ms) return "";
   const d = new Date(ms), now = new Date();
   const sameDay = d.toDateString() === now.toDateString();
-  return sameDay
-    ? d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return dateTimeFormat(sameDay
+    ? { hour: "2-digit", minute: "2-digit" }
+    : { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(d);
 };
 const ago = (ms) => {
   if (!ms) return "";
   const diff = Date.now() - ms;
-  if (diff < 60000) return "刚刚";
-  if (diff < 3600000) return Math.floor(diff / 60000) + " 分钟前";
-  if (diff < 86400000) return Math.floor(diff / 3600000) + " 小时前";
+  if (diff < 60000) return t("time.justNow");
+  if (diff < 3600000) return relativeTime(-Math.floor(diff / 60000), "minute");
+  if (diff < 86400000) return relativeTime(-Math.floor(diff / 3600000), "hour");
   return fmtTime(ms);
 };
 const bytes = (n) => {
   if (!n) return "";
   const g = n / 1024 / 1024 / 1024;
-  if (g >= 1) return g.toFixed(1) + "G";
-  return Math.round(n / 1024 / 1024) + "M";
+  if (g >= 1) return num(g, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + "G";
+  return num(n / 1024 / 1024, { maximumFractionDigits: 0 }) + "M";
 };
 const b64encode = (bytes) => {
   let s = "";
@@ -76,11 +94,11 @@ async function api(path, opts = {}) {
   }
   const res = await fetch(path, init);
   if (res.status === 401) {
-    showLogin("登录已过期，请重新登录");
-    throw new Error("登录已过期");
+    showLogin(t("login.expiredMessage"));
+    throw new Error(t("login.expiredError"));
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText || "请求失败");
+  if (!res.ok) throw new Error(data.error || res.statusText || t("error.requestFailed"));
   return data;
 }
 
@@ -110,10 +128,10 @@ function tabbar(active) {
       ${icons[key]}<span>${label}</span>
     </a>`;
   return `<nav class="tabbar">
-    ${item("home", "机器", "#/")}
-    ${item("sessions", "会话", "#/sessions")}
-    ${item("reports", "日报", "#/reports")}
-    ${item("settings", "我的", "#/settings")}
+    ${item("home", t("nav.home"), "#/")}
+    ${item("sessions", t("nav.sessions"), "#/sessions")}
+    ${item("reports", t("nav.reports"), "#/reports")}
+    ${item("settings", t("nav.settings"), "#/settings")}
   </nav>`;
 }
 
@@ -124,10 +142,10 @@ function shell(active, content) {
         <a class="brand" href="#/" data-nav="#/"><span class="brand-mark"></span>neutrino</a>
         <span class="top-spacer"></span>
         <div class="top-actions">
-          <a class="icon-btn ${S.unread ? "has-badge" : ""}" href="#/inbox" data-nav="#/inbox" aria-label="通知">
+          <a class="icon-btn ${S.unread ? "has-badge" : ""}" href="#/inbox" data-nav="#/inbox" aria-label="${esc(t("nav.inboxAria"))}">
             ${icons.bell}${S.unread ? `<span class="badge">${S.unread > 99 ? "99+" : S.unread}</span>` : ""}
           </a>
-          <a class="icon-btn" href="#/settings" data-nav="#/settings" aria-label="设置">${icons.settings}</a>
+          <a class="icon-btn" href="#/settings" data-nav="#/settings" aria-label="${esc(t("nav.settingsAria"))}">${icons.settings}</a>
         </div>
       </header>
       <main>${content}</main>
@@ -137,9 +155,9 @@ function shell(active, content) {
 
 function renderErrorPage(err) {
   shell("home", `
-    <div class="page-head"><div class="grow"><h1>出了点问题</h1></div></div>
+    <div class="page-head"><div class="grow"><h1>${t("error.title")}</h1></div></div>
     <div class="error-box">${esc(err.message || err)}</div>
-    <div style="margin-top:12px"><button class="btn" data-action="reload">重试</button></div>`);
+    <div style="margin-top:12px"><button class="btn" data-action="reload">${t("common.retry")}</button></div>`);
 }
 
 function showLogin(message = "") {
@@ -149,13 +167,13 @@ function showLogin(message = "") {
     <div class="login-wrap">
       <div class="login-card fade">
         <div class="login-logo"><span class="brand-mark"></span>neutrino</div>
-        <p>Claude Code 的遥控器。请登录你的自托管 hub。</p>
+        <p>${t("login.tagline")}</p>
         <form data-form="login">
           <div class="field">
-            <label for="password">管理员密码</label>
+            <label for="password">${t("login.password")}</label>
             <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
           </div>
-          <button class="btn primary" type="submit">登录</button>
+          <button class="btn primary" type="submit">${t("login.submit")}</button>
           <div class="login-error" id="login-error">${esc(message)}</div>
         </form>
       </div>
@@ -245,15 +263,15 @@ function nodeDot(node) {
 }
 
 function nodeName(id) {
-  return (S.summary?.nodes || []).find((n) => n.id === id)?.name || id || "node";
+  return (S.summary?.nodes || []).find((n) => n.id === id)?.name || id || t("common.node");
 }
 
 function nodeSummaryLine(node) {
   const m = node.metrics || {};
   const parts = [];
-  if (m.mem_total && m.mem_used) parts.push("内存 " + bytes(m.mem_used) + "/" + bytes(m.mem_total));
+  if (m.mem_total && m.mem_used) parts.push(t("node.memoryUsage", { used: bytes(m.mem_used), total: bytes(m.mem_total) }));
   if (m.gpu) parts.push(m.gpu);
-  if (m.load1) parts.push("load " + m.load1);
+  if (m.load1) parts.push(t("node.loadLabel") + " " + m.load1);
   if (parts.length === 0) parts.push(node.hostname || "");
   return parts.filter(Boolean).join(" · ");
 }
@@ -273,32 +291,32 @@ function renderHome() {
         <span class="top-spacer"></span>
         <span>${ago(s.last_active)}</span>
       </div>
-      <div class="recent-title">${esc(s.title || "未命名会话")}</div>
+      <div class="recent-title">${esc(s.title || t("common.untitled"))}</div>
       <div class="recent-meta">${statusPill(s.status)}<span class="session-cwd mono">${esc(s.cwd || "")}</span></div>
-    </a>`).join("") : `<div class="empty">还没有会话。接入一台机器，然后开始第一条会话。</div>`;
+    </a>`).join("") : `<div class="empty">${t("home.emptyRecent")}</div>`;
   const nodesHtml = nodes.length ? nodes.map((n) => `
     <a class="node-card" data-nav="#/sessions/${encodeURIComponent(n.id)}">
       <span class="dot ${nodeDot(n)}"></span>
       <div class="node-main">
-        <div class="node-title">${esc(n.name)} ${n.online ? "" : `<span class="chip">离线</span>`}</div>
+        <div class="node-title">${esc(n.name)} ${n.online ? "" : `<span class="chip">${t("common.offline")}</span>`}</div>
         <div class="node-meta">${esc(nodeSummaryLine(n))}</div>
         <div class="node-counts">
-          ${n.counts?.running ? `<span class="chip accent">${n.counts.running} 运行</span>` : ""}
-          ${n.counts?.waiting ? `<span class="chip warn">${n.counts.waiting} 待确认</span>` : ""}
-          ${!n.counts?.running && !n.counts?.waiting ? `<span class="chip">${n.sessions?.length || 0} 个会话</span>` : ""}
+          ${n.counts?.running ? `<span class="chip accent">${esc(t("home.runningChip", { count: num(n.counts.running) }))}</span>` : ""}
+          ${n.counts?.waiting ? `<span class="chip warn">${esc(t("home.waitingChip", { count: num(n.counts.waiting) }))}</span>` : ""}
+          ${!n.counts?.running && !n.counts?.waiting ? `<span class="chip">${esc(t("home.sessionCount", { count: num(n.sessions?.length || 0) }))}</span>` : ""}
         </div>
       </div>
       <span class="node-chevron">›</span>
-    </a>`).join("") : `<div class="empty">还没有机器。先接入你的第一台。</div>`;
+    </a>`).join("") : `<div class="empty">${t("home.emptyNodes")}</div>`;
   shell("home", `
     <div class="page-head">
-      <div class="grow"><div class="eyebrow">指挥台</div><h1>继续</h1><p>所有机器上的 Claude 会话，都在这里。</p></div>
-      <button class="btn primary" data-action="newSession">＋ 新建</button>
+      <div class="grow"><div class="eyebrow">${t("home.eyebrow")}</div><h1>${t("home.title")}</h1><p>${t("home.subtitle")}</p></div>
+      <button class="btn primary" data-action="newSession">${t("home.newSession")}</button>
     </div>
     <section class="section"><div class="recent-grid">${recentHtml}</div></section>
     <section class="section">
-      <div class="section-head"><h2>机器</h2><span class="count">${nodes.length}</span><span class="grow"></span>
-        <button class="btn small" data-action="enroll">接入机器</button>
+      <div class="section-head"><h2>${t("home.machines")}</h2><span class="count">${num(nodes.length)}</span><span class="grow"></span>
+        <button class="btn small" data-action="enroll">${t("home.enroll")}</button>
       </div>
       <div class="node-list">${nodesHtml}</div>
     </section>`);
@@ -306,7 +324,7 @@ function renderHome() {
 
 async function renderSessions(nodeId) {
   let sessions = [];
-  let title = "全部会话";
+  let title = t("sessions.all");
   let node = null;
   if (nodeId) {
     node = (S.summary?.nodes || []).find((n) => n.id === nodeId);
@@ -319,7 +337,7 @@ async function renderSessions(nodeId) {
   const rows = sessions.length ? sessions.map((s) => `
     <a class="session-row" data-nav="#/s/${encodeURIComponent(s.node_id)}/${encodeURIComponent(s.id)}">
       <div class="session-row-main">
-        <div class="session-title">${esc(s.title || "未命名会话")}</div>
+        <div class="session-title">${esc(s.title || t("common.untitled"))}</div>
         <div class="session-meta">
           ${s.node_id ? `<span class="chip">${esc(s.node_name || s.node_id)}</span>` : ""}
           <span class="session-cwd">${esc(s.cwd || "")}</span>
@@ -330,15 +348,15 @@ async function renderSessions(nodeId) {
         <span>${ago(s.last_active)}</span>
         <span class="node-chevron">›</span>
       </div>
-    </a>`).join("") : `<div class="empty">${nodeId ? "这台机器还没有会话。" : "还没有会话。"}</div>`;
+    </a>`).join("") : `<div class="empty">${nodeId ? t("sessions.emptyNode") : t("sessions.emptyAll")}</div>`;
   shell("sessions", `
     <div class="page-head">
       <div class="grow">
-        <a class="backline" href="#/" data-nav="#/">${icons.back} 返回</a>
+        <a class="backline" href="#/" data-nav="#/">${icons.back} ${t("common.back")}</a>
         <h1>${esc(title)}</h1>
-        <p>${nodeId ? "这台机器上的原生 Claude 会话" : "所有机器上的原生 Claude 会话"}</p>
+        <p>${nodeId ? t("sessions.subtitleNode") : t("sessions.subtitleAll")}</p>
       </div>
-      <button class="btn primary" data-action="newSession" data-node="${esc(nodeId || "")}">＋ 新建</button>
+      <button class="btn primary" data-action="newSession" data-node="${esc(nodeId || "")}">${t("home.newSession")}</button>
     </div>
     <div class="session-list">${rows}</div>`);
 }
@@ -380,18 +398,18 @@ function renderBlocks(blocks) {
       return `<div class="msg-bubble">${md(b.text)}</div>`;
     }
     if (b.type === "thinking") {
-      return `<details class="thinking"><summary>思考过程</summary><pre>${esc(b.text)}</pre></details>`;
+      return `<details class="thinking"><summary>${t("messages.thinking")}</summary><pre>${esc(b.text)}</pre></details>`;
     }
     if (b.type === "tool_use") {
       const sum = toolSummary(b.input);
       return `<div class="tool-card">
-        <div class="tool-head"><span class="tool-name">${esc(b.name || "tool")}</span><span class="tool-args">${esc(sum)}</span></div>
+        <div class="tool-head"><span class="tool-name">${esc(b.name || t("messages.toolFallback"))}</span><span class="tool-args">${esc(sum)}</span></div>
         <div class="tool-body"><pre>${renderToolInput(b.input)}</pre></div>
       </div>`;
     }
     if (b.type === "tool_result") {
       return `<div class="tool-result ${b.is_error ? "error" : ""}">
-        <div class="tool-result-label">${b.is_error ? "工具错误" : "工具输出"}</div>
+        <div class="tool-result-label">${b.is_error ? t("messages.toolError") : t("messages.toolOutput")}</div>
         <pre>${esc(b.content || "")}</pre>
       </div>`;
     }
@@ -402,15 +420,17 @@ function renderBlocks(blocks) {
 function renderMessagesHTML(messages, info) {
   if (!messages?.length) {
     if (info && !info.live && !info.attachable && info.resumable === false) {
-      return `<div class="empty">没有找到这个会话的对话记录（transcript）。它可能启动时就退出了，无法继续。</div>`;
+      return `<div class="empty">${t("messages.emptyNoTranscript")}</div>`;
     }
-    return `<div class="empty">还没有消息。会话可能刚刚启动，或还在等待 Claude 的第一次回复。</div>`;
+    return `<div class="empty">${t("messages.empty")}</div>`;
   }
   return messages.map((m) => {
     const isToolOnly = (m.blocks || []).every((b) => b.type === "tool_result");
-    const role = m.role === "user" ? (isToolOnly ? "工具输出" : "你") : "Claude";
+    const role = m.role === "user"
+      ? (isToolOnly ? t("messages.toolOutput") : t("messages.roleUser"))
+      : t("messages.roleAssistant");
     return `<div class="msg ${m.role} ${m.is_sidechain ? "sidechain" : ""}">
-      <div class="msg-role">${esc(role)}${m.is_sidechain ? "<span>· 子代理</span>" : ""}<span>${fmtTime(m.timestamp)}</span></div>
+      <div class="msg-role">${esc(role)}${m.is_sidechain ? `<span>${t("messages.sidechain")}</span>` : ""}<span>${fmtTime(m.timestamp)}</span></div>
       ${renderBlocks(m.blocks)}
     </div>`;
   }).join("");
@@ -423,13 +443,13 @@ function approvalHTML(pane, status, info) {
   const buttons = options.map((o) => `<button class="btn small" data-action="approve" data-key="${esc(o.key)}">${esc(o.key)} · ${esc(o.label)}</button>`).join("");
   const action = buttons
     ? `<div class="approval-options">${buttons}</div>`
-    : (live ? `<div class="approval-options"><button class="btn small" data-action="terminal">打开原始终端处理</button></div>`
-      : `<div class="approval-body">这个会话不是在 neutrino 的 tmux 中启动的，只能读取；请回到原始终端处理。</div>`);
+    : (live ? `<div class="approval-options"><button class="btn small" data-action="terminal">${t("session.approval.openTerminal")}</button></div>`
+      : `<div class="approval-body">${t("session.approval.externalOnly")}</div>`);
   return `<div class="approval" id="approval">
-    <div class="approval-title">⚠ 需要你确认</div>
-    <div class="approval-body">Claude 正在终端里等待你的选择。选择会以按键发到原始终端。</div>
+    <div class="approval-title">${t("session.approval.title")}</div>
+    <div class="approval-body">${t("session.approval.body")}</div>
     ${action}
-    <details style="margin-top:10px"><summary class="small muted">查看终端屏幕</summary><div class="approval-pane">${esc(pane?.text || "读取屏幕失败，请打开终端。")}</div></details>
+    <details style="margin-top:10px"><summary class="small muted">${t("session.approval.viewScreen")}</summary><div class="approval-pane">${esc(pane?.text || t("session.approval.screenFailed"))}</div></details>
   </div>`;
 }
 
@@ -440,7 +460,7 @@ function sessionHeaderHTML(info) {
   const noTranscript = info.resumable === false;
   return `<div class="session-header" id="session-header">
     <div class="session-header-main">
-      <h1>${esc(info.title || "会话")}</h1>
+      <h1>${esc(info.title || t("session.fallbackTitle"))}</h1>
       <div class="session-sub">
         <span id="session-status" class="status ${statusClass(info.status)}">${statusText(info.status)}</span>
         ${info.cwd ? `<span class="cwd">${esc(info.cwd)}</span>` : ""}
@@ -448,25 +468,29 @@ function sessionHeaderHTML(info) {
       </div>
     </div>
     <div class="session-actions">
-      ${live ? `<button class="btn small" data-action="terminal">${icons.terminal} 终端</button>` : (canResume ? `<button class="btn small" data-action="resume">继续</button>` : `<span class="chip">${noTranscript ? "无对话记录" : "只读"}</span>`)}
-      ${live ? `<button class="btn small danger" data-action="stop">停止</button>` : ""}
+      ${live ? `<button class="btn small" data-action="terminal">${icons.terminal} ${t("session.terminal")}</button>` : (canResume ? `<button class="btn small" data-action="resume">${t("session.resume")}</button>` : `<span class="chip">${noTranscript ? t("session.noTranscript") : t("session.readOnly")}</span>`)}
+      ${live ? `<button class="btn small danger" data-action="stop">${t("session.stop")}</button>` : ""}
     </div>
   </div>`;
+}
+
+function composerPlaceholder(info) {
+  const live = info.live || info.attachable;
+  if (live) return info.status === "waiting" ? t("session.composer.waitingPlaceholder") : t("session.composer.placeholder");
+  return info.resumable === false ? t("session.composer.noTranscriptPlaceholder") : t("session.composer.endedPlaceholder");
 }
 
 function composerHTML(info) {
   const live = info.live || info.attachable;
   const waiting = info.status === "waiting";
   const disabled = !live || waiting;
-  const placeholder = live
-    ? (waiting ? "等待确认中，请先处理上方选项" : "输入消息…")
-    : (info.resumable === false ? "此会话没有对话记录，无法继续" : "会话已结束，点「继续」恢复");
+  const placeholder = composerPlaceholder(info);
   return `<div class="composer-wrap">
     <form class="composer" data-form="composer">
-      <textarea id="composer-input" rows="1" placeholder="${placeholder}" ${disabled ? "disabled" : ""}></textarea>
+      <textarea id="composer-input" rows="1" placeholder="${esc(placeholder)}" ${disabled ? "disabled" : ""}></textarea>
       <button class="send-btn" type="submit" ${disabled ? "disabled" : ""}>↑</button>
     </form>
-    <div class="composer-note ${waiting ? "" : "offline"}" id="composer-note">${waiting ? "等待你确认：使用上方按钮或打开终端，Claude 不会自动选择。" : (live ? "Enter 发送 · Shift+Enter 换行" : "会话未运行")}</div>
+    <div class="composer-note ${waiting ? "" : "offline"}" id="composer-note">${waiting ? t("session.composer.waitingNote") : (live ? t("session.composer.hint") : t("session.composer.notRunning"))}</div>
     <div class="keys">
       ${["Esc", "Tab", "↑", "↓", "Enter", "C-c", "1", "2", "3", "y", "n"].map((k) => {
         const key = { "↑": "Up", "↓": "Down", "Ctrl-C": "C-c", "C-c": "C-c" }[k] || k;
@@ -484,26 +508,36 @@ async function renderSession(nodeId, id) {
     const data = await api(`/api/sessions/${encodeURIComponent(nodeId)}/${encodeURIComponent(id)}/messages?limit=200`);
     messages = data.messages || [];
   } catch (e) {
-    messagesError = e.message || "读取失败";
+    messagesError = e.message || t("error.readFailed");
     messages = [];
   }
   let pane = null;
   if (info.status === "waiting") {
     pane = await api(`/api/sessions/${encodeURIComponent(nodeId)}/${encodeURIComponent(id)}/pane`).catch(() => null);
   }
-  S.session = { nodeId, id, info, messages, pane, signature: messageSignature(messages), tick: 0 };
+  S.session = { nodeId, id, info, messages, pane, messagesError, signature: messageSignature(messages), tick: 0 };
+  renderSessionView();
+}
+
+function terminalPanelHTML() {
+  return `<div class="terminal-panel hidden" id="terminal-panel">
+        <div class="terminal-head"><span class="tool-name">${t("session.terminalPanelTitle")}</span><span class="grow"></span>
+          <button class="btn small ghost" data-action="terminal">${t("session.terminalCollapse")}</button></div>
+        <div class="terminal-host" id="terminal-host"></div>
+        <div class="terminal-hint">${t("session.terminalHint")}</div>
+      </div>`;
+}
+
+function renderSessionView({ includeTerminalPanel = true } = {}) {
+  if (!S.session) return;
+  const { info, messages, pane, messagesError } = S.session;
   shell("sessions", `
     <div class="session-page">
       <div class="backline" data-nav="#/sessions/${encodeURIComponent(info.node_id)}">${icons.back} ${esc(info.node_name || info.node_id)}</div>
       ${sessionHeaderHTML(info)}
       <div id="approval-slot">${approvalHTML(pane, info.status, info)}</div>
-      <div class="terminal-panel hidden" id="terminal-panel">
-        <div class="terminal-head"><span class="tool-name">terminal</span><span class="grow"></span>
-          <button class="btn small ghost" data-action="terminal">收起</button></div>
-        <div class="terminal-host" id="terminal-host"></div>
-        <div class="terminal-hint">完整 tmux 终端；Esc / 方向键 / 数字键都可以用。</div>
-      </div>
-      ${messagesError ? `<div class="error-box" style="margin-top:12px">消息读取失败：${esc(messagesError)}（节点可能离线，可稍后刷新或直接 SSH）</div>` : ""}
+      ${includeTerminalPanel ? terminalPanelHTML() : ""}
+      ${messagesError ? `<div class="error-box" style="margin-top:12px">${esc(t("session.messagesError", { error: messagesError }))}</div>` : ""}
       <div class="messages" id="messages">${renderMessagesHTML(messages, info)}</div>
       ${composerHTML(info)}
     </div>`);
@@ -511,6 +545,37 @@ async function renderSession(nodeId, id) {
   if (box) box.scrollTop = box.scrollHeight;
   attachComposer();
   startPolling();
+}
+
+// Language changes re-render the current view in place. On a session page with
+// a live xterm, the terminal panel (and its socket) is detached and re-attached
+// around the shell re-render, so switching language never reconnects it.
+function rerenderForLang() {
+  if (!S.me) { showLogin(); return; }
+  if (S.terminal && S.session) { rerenderSessionPreservingTerminal(); return; }
+  route().catch(() => {});
+}
+
+function rerenderSessionPreservingTerminal() {
+  const panel = document.getElementById("terminal-panel");
+  if (panel) panel.remove();
+  renderSessionView({ includeTerminalPanel: false });
+  if (!panel) return;
+  const slot = document.getElementById("approval-slot");
+  if (!slot) return;
+  slot.insertAdjacentElement("afterend", panel);
+  const title = panel.querySelector(".terminal-head .tool-name");
+  if (title) title.textContent = t("session.terminalPanelTitle");
+  const collapse = panel.querySelector('[data-action="terminal"]');
+  if (collapse) collapse.textContent = t("session.terminalCollapse");
+  const hint = panel.querySelector(".terminal-hint");
+  if (hint) hint.textContent = t("session.terminalHint");
+  if (!panel.classList.contains("hidden")) {
+    setTimeout(() => {
+      const term = S.terminal;
+      if (term) { try { term.resize(); } catch (_) {} }
+    }, 80);
+  }
 }
 
 function attachComposer() {
@@ -592,16 +657,14 @@ function updateComposerState() {
   const waiting = S.session.info.status === "waiting";
   if (input) {
     input.disabled = !live || waiting;
-    input.placeholder = live
-      ? (waiting ? "等待确认中，请先处理上方选项" : "输入消息…")
-      : (S.session.info.resumable === false ? "此会话没有对话记录，无法继续" : "会话已结束，点「继续」恢复");
+    input.placeholder = composerPlaceholder(S.session.info);
   }
   if (send) send.disabled = !live || waiting;
   if (note) {
     note.className = "composer-note " + (waiting ? "" : "offline");
     note.textContent = waiting
-      ? "等待你确认：使用上方按钮或打开终端，Claude 不会自动选择。"
-      : (live ? "Enter 发送 · Shift+Enter 换行" : "会话未运行");
+      ? t("session.composer.waitingNote")
+      : (live ? t("session.composer.hint") : t("session.composer.notRunning"));
   }
 }
 
@@ -609,7 +672,7 @@ async function sendMessage(text) {
   if (!S.session) return;
   text = text.trim();
   if (!text) return;
-  if (S.session.info.status === "waiting") { toast("请先处理确认选项"); return; }
+  if (S.session.info.status === "waiting") { toast(t("session.toastWaiting")); return; }
   await api(`/api/sessions/${encodeURIComponent(S.session.nodeId)}/${encodeURIComponent(S.session.id)}/input`, {
     method: "POST", body: { text },
   });
@@ -761,7 +824,7 @@ function onPageVisible() {
 function toggleTerminal() {
   if (!S.session) return;
   const info = S.session.info;
-  if (!info.live && !info.attachable) { toast("会话未运行"); return; }
+  if (!info.live && !info.attachable) { toast(t("session.composer.notRunning")); return; }
   const panel = document.getElementById("terminal-panel");
   if (!panel) return;
   panel.classList.toggle("hidden");
@@ -783,24 +846,24 @@ function toggleTerminal() {
 
 async function openNewSession(nodeId = "") {
   const nodes = S.summary?.nodes || [];
-  if (!nodes.length) { toast("请先接入一台机器"); return; }
+  if (!nodes.length) { toast(t("newSession.noNodes")); return; }
   const cwds = [...new Set(allSessions().map((s) => s.cwd).filter(Boolean))].slice(0, 30);
-  const options = nodes.map((n) => `<option value="${esc(n.id)}" ${n.id === nodeId ? "selected" : ""}>${esc(n.name)}${n.online ? "" : "（离线）"}</option>`).join("");
+  const options = nodes.map((n) => `<option value="${esc(n.id)}" ${n.id === nodeId ? "selected" : ""}>${esc(n.name)}${n.online ? "" : esc(t("common.offlineSuffix"))}</option>`).join("");
   openSheet(`
-    <div class="sheet-head"><h2>新建会话</h2><span class="grow"></span><button class="btn small ghost" data-action="closeSheet">关闭</button></div>
+    <div class="sheet-head"><h2>${t("newSession.title")}</h2><span class="grow"></span><button class="btn small ghost" data-action="closeSheet">${t("common.close")}</button></div>
     <form data-form="newSession">
-      <div class="field"><label>机器</label><select name="node" required>${options}</select></div>
-      <div class="field"><label>项目目录</label>
-        <input name="cwd" list="cwd-list" placeholder="/home/you/project" required>
+      <div class="field"><label>${t("newSession.node")}</label><select name="node" required>${options}</select></div>
+      <div class="field"><label>${t("newSession.cwd")}</label>
+        <input name="cwd" list="cwd-list" placeholder="${esc(t("newSession.cwdPlaceholder"))}" required>
         <datalist id="cwd-list">${cwds.map((c) => `<option value="${esc(c)}">`).join("")}</datalist>
-        <div class="hint">必须是该机器允许的目录。默认允许用户 home 下的路径。</div>
+        <div class="hint">${t("newSession.cwdHint")}</div>
       </div>
-      <div class="field"><label>首条提示词（可选）</label><textarea name="prompt" placeholder="把今天要做的事交给 Claude…"></textarea></div>
+      <div class="field"><label>${t("newSession.prompt")}</label><textarea name="prompt" placeholder="${esc(t("newSession.promptPlaceholder"))}"></textarea></div>
       <div class="form-row">
-        <div class="field"><label>模型</label><select name="model"><option value="">跟随机器配置</option><option value="sonnet">sonnet</option><option value="opus">opus</option><option value="haiku">haiku</option></select></div>
-        <div class="field"><label>权限</label><select name="permission_mode"><option value="">默认</option><option value="acceptEdits">自动接受编辑</option><option value="plan">计划模式</option><option value="manual">手动确认</option><option value="dontAsk">不询问</option><option value="auto">自动</option><option value="bypassPermissions">跳过权限（危险）</option></select></div>
+        <div class="field"><label>${t("newSession.model")}</label><select name="model"><option value="">${t("newSession.modelDefault")}</option><option value="sonnet">sonnet</option><option value="opus">opus</option><option value="haiku">haiku</option></select></div>
+        <div class="field"><label>${t("newSession.permission")}</label><select name="permission_mode"><option value="">${t("newSession.permissionDefault")}</option><option value="acceptEdits">${t("newSession.permissionAcceptEdits")}</option><option value="plan">${t("newSession.permissionPlan")}</option><option value="manual">${t("newSession.permissionManual")}</option><option value="dontAsk">${t("newSession.permissionDontAsk")}</option><option value="auto">${t("newSession.permissionAuto")}</option><option value="bypassPermissions">${t("newSession.permissionBypass")}</option></select></div>
       </div>
-      <div class="sheet-actions"><button class="btn ghost" type="button" data-action="closeSheet">取消</button><button class="btn primary" type="submit">启动</button></div>
+      <div class="sheet-actions"><button class="btn ghost" type="button" data-action="closeSheet">${t("common.cancel")}</button><button class="btn primary" type="submit">${t("newSession.start")}</button></div>
     </form>`);
 }
 
@@ -817,13 +880,13 @@ async function enroll() {
   try {
     const data = await api("/api/enroll-codes", { method: "POST", body: {} });
     openSheet(`
-      <div class="sheet-head"><h2>接入机器</h2><span class="grow"></span><button class="btn small ghost" data-action="closeSheet">关闭</button></div>
-      <p class="small muted">在目标机器上执行下面这条命令。接入码 10 分钟内有效，只能使用一次。</p>
+      <div class="sheet-head"><h2>${t("enroll.title")}</h2><span class="grow"></span><button class="btn small ghost" data-action="closeSheet">${t("common.close")}</button></div>
+      <p class="small muted">${t("enroll.body")}</p>
       <div class="enroll-box"><div class="enroll-code">${esc(data.code)}</div>
         <div class="enroll-cmd" id="enroll-cmd">${esc(data.install_command)}</div>
-        <div class="copy-line"><button class="btn small" data-action="copy" data-copy-target="enroll-cmd">复制命令</button></div>
+        <div class="copy-line"><button class="btn small" data-action="copy" data-copy-target="enroll-cmd">${t("enroll.copyCommand")}</button></div>
       </div>
-      <div class="hint muted small" style="margin-top:10px">安装后 node 会以你的 Unix 用户运行，并使用该用户的 Claude 会话与 tmux；不会以 root 运行。</div>`);
+      <div class="hint muted small" style="margin-top:10px">${t("enroll.hint")}</div>`);
   } catch (e) { toast(e.message); }
 }
 
@@ -832,14 +895,19 @@ async function copyTarget(id) {
   if (!el) return;
   try {
     await navigator.clipboard.writeText(el.textContent.trim());
-    toast("已复制");
-  } catch (_) { toast("复制失败，请手动选择"); }
+    toast(t("common.copied"));
+  } catch (_) { toast(t("common.copyFailed")); }
 }
 
 function reportMetaLine(rep) {
   if (!rep) return "";
-  if (rep.generated_by) return `由 ${esc(rep.generated_by)} 的 Claude 生成${rep.model ? ` · ${esc(rep.model)}` : ""}`;
-  return rep.markdown ? "事实草稿（未调用大模型）" : "";
+  if (rep.generated_by) {
+    return esc(t("reports.metaGenerated", {
+      author: rep.generated_by,
+      model: rep.model ? ` · ${rep.model}` : "",
+    }));
+  }
+  return rep.markdown ? esc(t("reports.metaDraft")) : "";
 }
 
 function reportFormValues() {
@@ -859,11 +927,11 @@ async function waitReportJob(id, box) {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     const job = await api(`/api/reports/jobs/${encodeURIComponent(id)}`);
     if (job.status === "done" && job.report) return job.report;
-    if (job.status === "error") throw new Error(job.error || "生成失败");
-    if (Date.now() - started > 5 * 60 * 1000) throw new Error("生成超时，请稍后重试");
+    if (job.status === "error") throw new Error(job.error || t("reports.generateFailedToast"));
+    if (Date.now() - started > 5 * 60 * 1000) throw new Error(t("reports.timeout"));
     if (box) {
       const secs = Math.round((Date.now() - started) / 1000);
-      box.innerHTML = `<div class="loading">Claude 正在按模板成稿…已等待 ${secs} 秒，通常需要 30–90 秒。</div>`;
+      box.innerHTML = `<div class="loading">${esc(t("reports.generating", { seconds: num(secs) }))}</div>`;
     }
   }
 }
@@ -883,47 +951,47 @@ async function renderReports() {
   S.reportDate = selected?.date || "";
   const nodes = S.summary?.nodes || [];
   const nodeOptions = [
-    `<option value="">不调用 Claude（只生成事实草稿）</option>`,
-    ...nodes.map((n) => `<option value="${esc(n.id)}" ${n.id === settings.node_id ? "selected" : ""}>${esc(n.name)}${n.online ? "" : "（离线）"}</option>`),
+    `<option value="">${t("reports.machineNone")}</option>`,
+    ...nodes.map((n) => `<option value="${esc(n.id)}" ${n.id === settings.node_id ? "selected" : ""}>${esc(n.name)}${n.online ? "" : esc(t("common.offlineSuffix"))}</option>`),
   ].join("");
   const options = reports.map((r) => `<option value="${esc(r.date)}" ${r.date === selected?.date ? "selected" : ""}>${esc(r.date)}</option>`).join("");
   shell("reports", `
-    <div class="page-head"><div class="grow"><div class="eyebrow">跨机器</div><h1>日报</h1><p>先在机器上提取事实，再让任意一台机器的 Claude Code 按你的模板成稿。</p></div></div>
+    <div class="page-head"><div class="grow"><div class="eyebrow">${t("reports.eyebrow")}</div><h1>${t("reports.title")}</h1><p>${t("reports.subtitle")}</p></div></div>
     <details class="report-config" open>
-      <summary>生成设置 · 模板 / 消息 / 机器</summary>
+      <summary>${t("reports.configSummary")}</summary>
       <div class="form-row">
-        <div class="field"><label>用哪台机器上的 Claude Code</label>
+        <div class="field"><label>${t("reports.machineLabel")}</label>
           <select id="report-node">${nodeOptions}</select>
-          <div class="hint">无工具模式运行，不写入会话记录；不选则只生成事实草稿。</div>
+          <div class="hint">${t("reports.machineHint")}</div>
         </div>
-        <div class="field"><label>模型</label>
+        <div class="field"><label>${t("newSession.model")}</label>
           <select id="report-model">
-            <option value="" ${settings.model ? "" : "selected"}>跟随机器配置</option>
+            <option value="" ${settings.model ? "" : "selected"}>${t("newSession.modelDefault")}</option>
             <option value="sonnet" ${settings.model === "sonnet" ? "selected" : ""}>sonnet</option>
             <option value="opus" ${settings.model === "opus" ? "selected" : ""}>opus</option>
             <option value="haiku" ${settings.model === "haiku" ? "selected" : ""}>haiku</option>
           </select>
         </div>
       </div>
-      <div class="field"><label>日报模板（Markdown，可用 {{date}}）</label>
-        <textarea class="report-editor" id="report-template" placeholder="# 工作日报 · {{date}}">${esc(settings.template || "")}</textarea>
+      <div class="field"><label>${t("reports.templateLabel")}</label>
+        <textarea class="report-editor" id="report-template" placeholder="${esc(t("reports.templatePlaceholder"))}">${esc(settings.template || "")}</textarea>
       </div>
-      <div class="field"><label>额外消息 / 要求（可选）</label>
-        <textarea id="report-prompt" placeholder="例如：按项目归类，突出风险和明天计划，语气简洁；不要出现“今天”。">${esc(settings.prompt || "")}</textarea>
+      <div class="field"><label>${t("reports.promptLabel")}</label>
+        <textarea id="report-prompt" placeholder="${esc(t("reports.promptPlaceholder"))}">${esc(settings.prompt || "")}</textarea>
       </div>
-      <div class="copy-line"><button class="btn small ghost" data-action="reportSaveSettings">保存设置</button></div>
+      <div class="copy-line"><button class="btn small ghost" data-action="reportSaveSettings">${t("reports.saveSettings")}</button></div>
     </details>
     <div class="report-toolbar">
       <input id="report-date" type="date" value="${esc(today)}">
-      <button class="btn primary" data-action="reportGenerate">生成</button>
-      <select id="report-select" ${reports.length ? "" : "disabled"}><option value="">${reports.length ? "" : "暂无历史日报"}</option>${options}</select>
+      <button class="btn primary" data-action="reportGenerate">${t("reports.generate")}</button>
+      <select id="report-select" ${reports.length ? "" : "disabled"}><option value="">${reports.length ? "" : t("reports.noHistory")}</option>${options}</select>
       <span class="grow"></span>
-      <button class="btn small" data-action="reportEdit">编辑</button>
-      <button class="btn small" data-action="reportDownload">下载 .md</button>
-      <button class="btn small" data-action="reportCopy">复制</button>
+      <button class="btn small" data-action="reportEdit">${t("common.edit")}</button>
+      <button class="btn small" data-action="reportDownload">${t("common.downloadMd")}</button>
+      <button class="btn small" data-action="reportCopy">${t("common.copy")}</button>
     </div>
     <div class="report-meta small muted" id="report-meta">${reportMetaLine(selected)}</div>
-    <div class="report" id="report-body">${selected ? md(selected.markdown) : `<div class="empty">还没有日报。选好机器、调整模板，点生成。</div>`}</div>`);
+    <div class="report" id="report-body">${selected ? md(selected.markdown) : `<div class="empty">${t("reports.empty")}</div>`}</div>`);
   const sel = document.getElementById("report-select");
   if (sel) {
     sel.addEventListener("change", async () => {
@@ -939,11 +1007,11 @@ async function renderReports() {
 }
 
 function editReport() {
-  if (!S.reportDate) { toast("先生成一份日报"); return; }
+  if (!S.reportDate) { toast(t("reports.needFirst")); return; }
   const body = document.getElementById("report-body");
   if (!body) return;
   body.innerHTML = `<textarea class="report-editor" id="report-editor">${esc(S.reportRaw)}</textarea>
-    <div class="sheet-actions"><button class="btn ghost" data-action="reportCancel">取消</button><button class="btn primary" data-action="reportSave">保存</button></div>`;
+    <div class="sheet-actions"><button class="btn ghost" data-action="reportCancel">${t("common.cancel")}</button><button class="btn primary" data-action="reportSave">${t("common.save")}</button></div>`;
 }
 
 async function renderInbox() {
@@ -956,70 +1024,74 @@ async function renderInbox() {
       <div class="inbox-main">
         <div class="inbox-title">${esc(n.title)} ${n.session_title ? `<span class="muted">· ${esc(n.session_title)}</span>` : ""}</div>
         <div class="inbox-body">${esc(n.body)}</div>
-        <div class="inbox-meta"><span>${esc(n.node_name || n.node_id || "")}</span><span>${ago(n.created_at)}</span>${n.read ? "" : `<span class="chip accent">未读</span>`}</div>
+        <div class="inbox-meta"><span>${esc(n.node_name || n.node_id || "")}</span><span>${ago(n.created_at)}</span>${n.read ? "" : `<span class="chip accent">${t("inbox.unread")}</span>`}</div>
       </div>
-    </div>`).join("") : `<div class="empty">暂时没有通知。Claude 需要你或任务完成时会出现在这里。</div>`;
+    </div>`).join("") : `<div class="empty">${t("inbox.empty")}</div>`;
   shell("home", `
-    <div class="page-head"><div class="grow"><div class="eyebrow">收件箱</div><h1>通知</h1><p>来自所有机器的等待确认与完成提醒。</p></div></div>
+    <div class="page-head"><div class="grow"><div class="eyebrow">${t("inbox.eyebrow")}</div><h1>${t("inbox.title")}</h1><p>${t("inbox.subtitle")}</p></div></div>
     <div class="inbox-list">${rows}</div>`);
 }
 
+function versionText(v) {
+  return String(v || "dev").replace(/^v/, "");
+}
+
 function versionLabel(v) {
-  return esc(String(v || "dev").replace(/^v/, ""));
+  return esc(versionText(v));
 }
 
 async function loadVersionPanel(force = false) {
   const hubBox = document.getElementById("hub-version");
   const nodeBox = document.getElementById("node-versions");
   if (!hubBox) return;
-  hubBox.innerHTML = `<div class="settings-item-main"><div class="settings-item-title">hub</div><div class="settings-item-desc">正在检查更新…</div></div>`;
+  hubBox.innerHTML = `<div class="settings-item-main"><div class="settings-item-title">hub</div><div class="settings-item-desc">${t("update.checking")}</div></div>`;
   let data;
   try {
     data = await api("/api/update" + (force ? "?refresh=1" : ""));
   } catch (e) {
-    hubBox.innerHTML = `<div class="settings-item-main"><div class="settings-item-title">hub</div><div class="settings-item-desc">检查更新失败：${esc(e.message)}</div></div>`;
+    hubBox.innerHTML = `<div class="settings-item-main"><div class="settings-item-title">hub</div><div class="settings-item-desc">${esc(t("update.checkFailed", { error: e.message }))}</div></div>`;
     return;
   }
   const hub = data.hub || {};
   const latest = hub.latest || "";
   const chip = hub.available
-    ? `<span class="chip accent">可升级到 ${versionLabel(latest)}</span>`
-    : (hub.dev ? `<span class="chip">开发构建</span>` : (latest ? `<span class="chip">最新</span>` : ""));
+    ? `<span class="chip accent">${esc(t("update.available", { version: versionText(latest) }))}</span>`
+    : (hub.dev ? `<span class="chip">${t("update.devBuild")}</span>` : (latest ? `<span class="chip">${t("update.latest")}</span>` : ""));
   const detail = [
-    hub.commit ? `commit ${esc(hub.commit)}` : "",
-    latest ? `最新 ${versionLabel(latest)}` : "未获取到发布版本",
-    hub.checked_at ? `检查于 ${ago(Date.parse(hub.checked_at))}` : "",
-    data.repo ? `releases: ${esc(data.repo)}` : "",
+    hub.commit ? esc(t("update.commit", { commit: hub.commit })) : "",
+    latest ? esc(t("update.latestVersion", { version: versionText(latest) })) : t("update.noRelease"),
+    hub.checked_at ? esc(t("update.checkedAt", { time: ago(Date.parse(hub.checked_at)) })) : "",
+    data.repo ? esc(t("update.releases", { repo: data.repo })) : "",
   ].filter(Boolean).join(" · ");
-  const errLine = data.error ? `<div class="settings-item-desc">检查更新失败：${esc(data.error)}</div>` : "";
+  const errLine = data.error ? `<div class="settings-item-desc">${esc(t("update.checkFailed", { error: data.error }))}</div>` : "";
   hubBox.innerHTML = `<div class="settings-item-main">
       <div class="settings-item-title">hub ${versionLabel(hub.current)} ${chip}</div>
       <div class="settings-item-desc">${detail}</div>
       ${errLine}
     </div>
     <div class="copy-line">
-      <button class="btn small" data-action="checkUpdate">检查更新</button>
-      ${hub.available ? `<button class="btn small primary" data-action="upgradeHub">升级并重启</button>` : ""}
+      <button class="btn small" data-action="checkUpdate">${t("update.checkButton")}</button>
+      ${hub.available ? `<button class="btn small primary" data-action="upgradeHub">${t("update.upgradeRestart")}</button>` : ""}
     </div>`;
   if (!nodeBox) return;
   const nodes = data.nodes || [];
   const rows = nodes.map((n) => {
     const tags = [
-      n.online ? "" : `<span class="chip">离线</span>`,
-      n.auto_update ? `<span class="chip accent">自动升级</span>` : "",
-      n.update_available ? `<span class="chip warn">可升级到 ${versionLabel(latest)}</span>` : "",
-      !n.binary_available && n.update_available ? `<span class="chip danger">hub 无该平台二进制</span>` : "",
+      n.online ? "" : `<span class="chip">${t("common.offline")}</span>`,
+      n.auto_update ? `<span class="chip accent">${t("update.autoUpdate")}</span>` : "",
+      n.update_available ? `<span class="chip warn">${esc(t("update.available", { version: versionText(latest) }))}</span>` : "",
+      !n.binary_available && n.update_available ? `<span class="chip danger">${t("update.noBinary")}</span>` : "",
     ].filter(Boolean).join(" ");
     const canUpgrade = n.update_available && n.online && n.binary_available;
     return `<div class="settings-item">
         <div class="settings-item-main">
           <div class="settings-item-title">${esc(n.name)} ${versionLabel(n.version)} ${tags}</div>
-          <div class="settings-item-desc">${esc(n.os || "")}/${esc(n.arch || "")}${n.last_seen ? ` · 最近在线 ${ago(n.last_seen)}` : ""}</div>
+          <div class="settings-item-desc">${esc(n.os || "")}/${esc(n.arch || "")}${n.last_seen ? ` · ${esc(t("update.lastSeen", { time: ago(n.last_seen) }))}` : ""}</div>
         </div>
-        ${canUpgrade ? `<button class="btn small primary" data-action="upgradeNode" data-node="${esc(n.id)}" data-name="${esc(n.name)}">升级</button>` : ""}
+        ${canUpgrade ? `<button class="btn small primary" data-action="upgradeNode" data-node="${esc(n.id)}" data-name="${esc(n.name)}">${t("update.upgrade")}</button>` : ""}
       </div>`;
   }).join("");
-  nodeBox.innerHTML = nodes.length ? rows : `<div class="settings-item"><div class="settings-item-main"><div class="settings-item-desc">还没有接入机器。</div></div></div>`;
+  nodeBox.innerHTML = nodes.length ? rows : `<div class="settings-item"><div class="settings-item-main"><div class="settings-item-desc">${t("update.noNodes")}</div></div></div>`;
 }
 
 async function waitHubRestart(previousVersion) {
@@ -1039,27 +1111,38 @@ async function waitHubRestart(previousVersion) {
 async function renderSettings() {
   const nodes = S.summary?.nodes || [];
   const online = nodes.filter((n) => n.online).length;
+  const lang = getLang();
   shell("settings", `
-    <div class="page-head"><div class="grow"><div class="eyebrow">自托管</div><h1>我的</h1><p>单用户 · 自托管 · 会话不离开机器。</p></div></div>
+    <div class="page-head"><div class="grow"><div class="eyebrow">${t("settings.eyebrow")}</div><h1>${t("settings.title")}</h1><p>${t("settings.subtitle")}</p></div></div>
     <div class="settings-group">
-      <h2>机器</h2>
-      <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">${nodes.length} 台机器，${online} 台在线</div><div class="settings-item-desc">${esc(S.config?.public_url || location.origin)}</div></div><button class="btn small primary" data-action="enroll">接入机器</button></div>
-      ${nodes.map((n) => `<div class="settings-item"><span class="dot ${nodeDot(n)}"></span><div class="settings-item-main"><div class="settings-item-title">${esc(n.name)}</div><div class="settings-item-desc">${esc(nodeSummaryLine(n))}</div></div><span class="small muted">${n.online ? "在线" : "离线"}</span></div>`).join("")}
+      <h2>${t("home.machines")}</h2>
+      <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">${esc(t("settings.machinesCount", { total: num(nodes.length), online: num(online) }))}</div><div class="settings-item-desc">${esc(S.config?.public_url || location.origin)}</div></div><button class="btn small primary" data-action="enroll">${t("home.enroll")}</button></div>
+      ${nodes.map((n) => `<div class="settings-item"><span class="dot ${nodeDot(n)}"></span><div class="settings-item-main"><div class="settings-item-title">${esc(n.name)}</div><div class="settings-item-desc">${esc(nodeSummaryLine(n))}</div></div><span class="small muted">${n.online ? t("common.online") : t("common.offline")}</span></div>`).join("")}
     </div>
     <div class="settings-group">
-      <h2>通知</h2>
-      <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">推送通知</div><div class="settings-item-desc">${S.pushEnabled ? "已启用浏览器推送" : "启用后，等待确认和任务完成会推到这台设备。"}</div></div><button class="btn small" data-action="enablePush">${S.pushEnabled ? "已启用" : "启用"}</button></div>
-      <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">通知通道</div><div class="settings-item-desc">Web Push（iOS 需添加到主屏幕）· 可选 Bark webhook 在 hub 配置中设置。</div></div></div>
+      <h2>${t("settings.notifications")}</h2>
+      <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">${t("settings.pushTitle")}</div><div class="settings-item-desc">${S.pushEnabled ? t("settings.pushEnabledDesc") : t("settings.pushDisabledDesc")}</div></div><button class="btn small" data-action="enablePush">${S.pushEnabled ? t("settings.pushEnabled") : t("settings.pushEnable")}</button></div>
+      <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">${t("settings.pushChannelTitle")}</div><div class="settings-item-desc">${t("settings.pushChannelDesc")}</div></div></div>
     </div>
     <div class="settings-group">
-      <h2>版本与升级</h2>
-      <div class="settings-item" id="hub-version"><div class="settings-item-main"><div class="settings-item-title">hub</div><div class="settings-item-desc">正在检查更新…</div></div></div>
+      <h2>${t("settings.languageTitle")}</h2>
+      <div class="settings-item">
+        <div class="settings-item-main"><div class="settings-item-desc">${t("settings.languageDesc")}</div></div>
+        <select data-lang-select aria-label="${esc(t("settings.languageTitle"))}">
+          <option value="en" ${lang === "en" ? "selected" : ""}>${t("settings.languageEn")}</option>
+          <option value="zh" ${lang === "zh" ? "selected" : ""}>${t("settings.languageZh")}</option>
+        </select>
+      </div>
+    </div>
+    <div class="settings-group">
+      <h2>${t("settings.versionTitle")}</h2>
+      <div class="settings-item" id="hub-version"><div class="settings-item-main"><div class="settings-item-title">hub</div><div class="settings-item-desc">${t("update.checking")}</div></div></div>
       <div id="node-versions"></div>
     </div>
     <div class="settings-group">
-      <h2>关于</h2>
-      <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">neutrino ${esc(S.config?.version || "")}</div><div class="settings-item-desc">一个 neu 二进制：hub + node + CLI。数据只存在你的机器上。</div></div></div>
-      <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">登录设备</div><div class="settings-item-desc">当前浏览器已登录为 admin。退出后需要密码重新登录。</div></div><button class="btn small danger" data-action="logout">退出</button></div>
+      <h2>${t("settings.about")}</h2>
+      <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">neutrino ${esc(S.config?.version || "")}</div><div class="settings-item-desc">${t("settings.aboutDesc")}</div></div></div>
+      <div class="settings-item"><div class="settings-item-main"><div class="settings-item-title">${t("settings.deviceTitle")}</div><div class="settings-item-desc">${t("settings.deviceDesc")}</div></div><button class="btn small danger" data-action="logout">${t("settings.logout")}</button></div>
     </div>`);
   loadVersionPanel();
 }
@@ -1067,13 +1150,13 @@ async function renderSettings() {
 async function enablePush() {
   try {
     if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-      throw new Error("此浏览器不支持 Web Push（iOS 需先添加到主屏幕）");
+      throw new Error(t("push.unsupported"));
     }
     const key = await api("/api/push/key");
-    if (!key.public_key) throw new Error("hub 尚未生成 VAPID 密钥");
+    if (!key.public_key) throw new Error(t("push.noVapid"));
     const reg = await navigator.serviceWorker.ready;
     const permission = await Notification.requestPermission();
-    if (permission !== "granted") throw new Error("通知权限未授予");
+    if (permission !== "granted") throw new Error(t("push.denied"));
     const sub = await reg.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: urlBase64ToUint8Array(key.public_key),
@@ -1084,7 +1167,7 @@ async function enablePush() {
       body: { endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } },
     });
     S.pushEnabled = true;
-    toast("推送已启用");
+    toast(t("push.enabled"));
     renderSettings();
   } catch (e) { toast(e.message); }
 }
@@ -1107,7 +1190,7 @@ const ACTIONS = {
   logout: async () => {
     await api("/api/logout", { method: "POST", body: {} }).catch(() => {});
     S.me = null;
-    showLogin("已退出");
+    showLogin(t("login.loggedOut"));
   },
   enroll: () => enroll(),
   copy: (el) => copyTarget(el.dataset.copyTarget),
@@ -1117,16 +1200,16 @@ const ACTIONS = {
     if (!S.session) return;
     try {
       await api(`/api/sessions/${encodeURIComponent(S.session.nodeId)}/${encodeURIComponent(S.session.id)}/resume`, { method: "POST", body: {} });
-      toast("已恢复");
+      toast(t("session.resumed"));
       await loadSummary();
       route();
     } catch (e) { toast(e.message); }
   },
   stop: async () => {
-    if (!S.session || !confirm("停止这个会话？transcript 会保留，可稍后继续。")) return;
+    if (!S.session || !confirm(t("session.stopConfirm"))) return;
     try {
       await api(`/api/sessions/${encodeURIComponent(S.session.nodeId)}/${encodeURIComponent(S.session.id)}/stop`, { method: "POST", body: {} });
-      toast("已停止");
+      toast(t("session.stopped"));
       route();
     } catch (e) { toast(e.message); }
   },
@@ -1138,7 +1221,7 @@ const ACTIONS = {
     const box = document.getElementById("report-body");
     const previous = box ? box.innerHTML : "";
     if (el) el.disabled = true;
-    if (box) box.innerHTML = `<div class="loading">正在提取各机器的事实，并让 Claude 按模板成稿…通常需要 30–90 秒。</div>`;
+    if (box) box.innerHTML = `<div class="loading">${t("reports.extracting")}</div>`;
     try {
       let rep = await api("/api/reports/generate", {
         method: "POST",
@@ -1157,33 +1240,33 @@ const ACTIONS = {
         sel.value = rep.date;
         sel.disabled = false;
       }
-      toast(rep.generated_by ? `已由 ${rep.generated_by} 的 Claude 生成` : "已生成事实草稿");
+      toast(rep.generated_by ? t("reports.generatedBy", { author: rep.generated_by }) : t("reports.generatedDraft"));
     } catch (e) {
-      if (box) box.innerHTML = `<div class="error-box">生成失败：${esc(e.message)}</div>` + previous;
-      toast("生成失败");
+      if (box) box.innerHTML = `<div class="error-box">${esc(t("reports.generateFailed", { error: e.message }))}</div>` + previous;
+      toast(t("reports.generateFailedToast"));
     } finally {
       if (el) el.disabled = false;
     }
   },
   checkUpdate: () => loadVersionPanel(true),
   upgradeHub: async () => {
-    if (!confirm("升级 hub 并自动重启？正在运行的任务会中断，页面会自动重连。")) return;
+    if (!confirm(t("update.hubRestartConfirm"))) return;
     try {
       const res = await api("/api/update/apply", { method: "POST", body: {} });
-      toast(`正在升级到 ${res.version} 并重启…`);
+      toast(t("update.upgradingTo", { version: res.version }));
       const ok = await waitHubRestart(res.previous);
-      if (ok) { toast("hub 已升级，刷新页面"); location.reload(); }
-      else toast("hub 未在 30 秒内重启，请手动检查服务");
+      if (ok) { toast(t("update.hubUpgraded")); location.reload(); }
+      else toast(t("update.hubRestartTimeout"));
     } catch (e) { toast(e.message); }
   },
   upgradeNode: async (el) => {
     const id = el.dataset.node;
-    const name = el.dataset.name || "节点";
-    if (!confirm(`升级 ${name} 的 neu 到最新版本？节点会自动重启，tmux 会话不受影响。`)) return;
+    const name = el.dataset.name || t("update.nodeFallback");
+    if (!confirm(t("update.nodeConfirm", { name }))) return;
     el.disabled = true;
     try {
       const res = await api(`/api/nodes/${encodeURIComponent(id)}/update`, { method: "POST", body: {} });
-      toast(`${res.node} 正在升级到 ${res.version}…`);
+      toast(t("update.nodeUpgrading", { node: res.node, version: res.version }));
       setTimeout(() => { loadVersionPanel(true); loadSummary().catch(() => {}); }, 4000);
     } catch (e) {
       toast(e.message);
@@ -1194,13 +1277,13 @@ const ACTIONS = {
   reportSaveSettings: async () => {
     try {
       await api("/api/reports/settings", { method: "PUT", body: reportFormValues() });
-      toast("设置已保存");
+      toast(t("reports.settingsSaved"));
     } catch (e) { toast(e.message); }
   },
   reportCopy: async () => {
-    if (!S.reportRaw) { toast("先生成一份日报"); return; }
-    try { await navigator.clipboard.writeText(S.reportRaw); toast("已复制 Markdown"); }
-    catch (_) { toast("复制失败"); }
+    if (!S.reportRaw) { toast(t("reports.needFirst")); return; }
+    try { await navigator.clipboard.writeText(S.reportRaw); toast(t("common.copyMarkdown")); }
+    catch (_) { toast(t("common.copyFailedShort")); }
   },
   reportEdit: () => editReport(),
   reportCancel: () => renderReports(),
@@ -1212,12 +1295,12 @@ const ACTIONS = {
         method: "PUT", body: { markdown: editor.value },
       });
       S.reportRaw = editor.value;
-      toast("已保存");
+      toast(t("common.saved"));
       await renderReports();
     } catch (e) { toast(e.message); }
   },
   reportDownload: () => {
-    if (!S.reportRaw) { toast("先生成一份日报"); return; }
+    if (!S.reportRaw) { toast(t("reports.needFirst")); return; }
     const blob = new Blob([S.reportRaw], { type: "text/markdown;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -1246,7 +1329,7 @@ const FORMS = {
         body: JSON.stringify({ password: form.password.value }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "登录失败");
+      if (!res.ok) throw new Error(data.error || t("login.failed"));
       error.textContent = "";
       await boot();
     } catch (err) {
@@ -1266,7 +1349,7 @@ const FORMS = {
     const prompt = form.prompt.value;
     const model = form.model.value;
     const permission = form.permission_mode.value;
-    if (permission === "bypassPermissions" && !confirm("跳过权限会允许 Claude 执行任意命令，确定？")) return;
+    if (permission === "bypassPermissions" && !confirm(t("newSession.bypassConfirm"))) return;
     try {
       const info = await api("/api/sessions", {
         method: "POST",
@@ -1304,6 +1387,20 @@ document.addEventListener("submit", (e) => {
   if (fn) fn(form, e);
 });
 
+document.addEventListener("change", (e) => {
+  const select = e.target.closest("[data-lang-select]");
+  if (!select) return;
+  setLang(select.value);
+  // An explicit choice wins over a ?lang= link on the next reload too.
+  try {
+    const url = new URL(location.href);
+    if (url.searchParams.has("lang")) {
+      url.searchParams.delete("lang");
+      history.replaceState(null, "", url.pathname + url.search + url.hash);
+    }
+  } catch (_) {}
+});
+
 window.addEventListener("hashchange", () => {
   if (S.me) route();
 });
@@ -1318,5 +1415,10 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) onPageVisible();
 });
+
+// Resolve the language once before the first render. A ?lang= override and the
+// settings switcher both persist through setLang, so shared links stick.
+setLang(resolveLang());
+onLangChange(() => rerenderForLang());
 
 boot();
