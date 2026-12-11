@@ -379,9 +379,15 @@ func parseAll(f *os.File, st os.FileInfo, path string) (*Session, *parseState, i
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, nil, 0, err
 	}
-	consumed := scanCompleteLines(f, func(line []byte) {
+	consumed, err := scanCompleteLines(f, func(line []byte) {
 		s.applyLine(line, state)
 	})
+	if err != nil {
+		// Never hand back a partially parsed session: a too-long record must
+		// surface as an error so the node API can report it instead of silently
+		// showing a truncated or frozen conversation.
+		return nil, nil, consumed, err
+	}
 	s.finalize(state)
 	return s, state, consumed, nil
 }
@@ -452,12 +458,20 @@ func (s *Session) finalize(state *parseState) {
 	s.Meta.MessageCount = len(s.Messages)
 }
 
+// scanMaxBytes bounds one JSONL record. Claude appends large tool results as a
+// single line, so the limit is generous; a record beyond it is reported as an
+// error instead of silently ending the scan. Tests lower it to exercise the
+// error path with small fixtures.
+var scanMaxBytes = 64 << 20
+
 // scanCompleteLines parses only newline-terminated records. A trailing partial
 // JSONL write is left for the next call instead of being half-parsed. The
-// returned count is the number of bytes consumed, including newlines.
-func scanCompleteLines(r io.Reader, fn func([]byte)) int64 {
+// returned count is the number of bytes consumed, including newlines; on a
+// scanner error (notably bufio.ErrTooLong) callers must not advance any
+// persisted offset, because the scan stopped before the end of the input.
+func scanCompleteLines(r io.Reader, fn func([]byte)) (int64, error) {
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	sc.Buffer(make([]byte, 64*1024), scanMaxBytes)
 	sc.Split(splitCompleteLines)
 	var consumed int64
 	for sc.Scan() {
@@ -465,7 +479,10 @@ func scanCompleteLines(r io.Reader, fn func([]byte)) int64 {
 		consumed += int64(len(line)) + 1
 		fn(line)
 	}
-	return consumed
+	if err := sc.Err(); err != nil {
+		return consumed, fmt.Errorf("scan transcript: %w", err)
+	}
+	return consumed, nil
 }
 
 func splitCompleteLines(data []byte, atEOF bool) (advance int, token []byte, err error) {
@@ -609,6 +626,10 @@ func shortID(id string) string {
 	}
 	return id
 }
+
+// ValidID reports whether id is a safe session identifier (the same rule used
+// when locating transcript files).
+func ValidID(id string) bool { return safeID(id) }
 
 func safeID(id string) bool {
 	if id == "" || len(id) > 128 || id == "." || id == ".." {

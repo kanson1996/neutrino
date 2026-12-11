@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	bolt "go.etcd.io/bbolt"
+
 	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
@@ -47,6 +49,67 @@ func TestNodesAndSessions(t *testing.T) {
 	}
 	if list, _ := s.ListSessions("n1"); len(list) != 0 {
 		t.Fatal("sessions not deleted with node")
+	}
+}
+
+func TestPutSessionsBatch(t *testing.T) {
+	s := openTest(t)
+	if err := s.PutSessions(nil); err != nil {
+		t.Fatalf("empty batch: %v", err)
+	}
+	batch := []protocol.SessionInfo{
+		{ID: "s1", NodeID: "n1", Title: "one", LastActive: 3},
+		{ID: "s2", NodeID: "n1", Title: "two", LastActive: 2},
+		{ID: "s3", NodeID: "n1", Title: "three", LastActive: 1},
+	}
+	if err := s.PutSessions(batch); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListSessions("n1")
+	if err != nil || len(list) != 3 {
+		t.Fatalf("list after batch: %+v %v", list, err)
+	}
+	if list[0].ID != "s1" || list[2].ID != "s3" {
+		t.Fatalf("batch content wrong: %+v", list)
+	}
+	if err := s.PutSessions([]protocol.SessionInfo{{ID: "bad"}}); err == nil {
+		t.Fatal("batch without node id should fail")
+	}
+}
+
+func TestSaveEnrollCodeDropsExpired(t *testing.T) {
+	s := openTest(t)
+	now := time.Now()
+	if err := s.SaveEnrollCode("expired", now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveEnrollCode("still-valid", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveEnrollCode("fresh", now.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]bool{}
+	err := s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketCodes).ForEach(func(k, _ []byte) error {
+			keys[string(k)] = true
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys["expired"] {
+		t.Fatal("expired code was not removed by SaveEnrollCode")
+	}
+	if !keys["still-valid"] || !keys["fresh"] {
+		t.Fatalf("unexpired codes were removed: %+v", keys)
+	}
+	if ok, err := s.ConsumeEnrollCode("fresh"); err != nil || !ok {
+		t.Fatalf("consume fresh: %v %v", ok, err)
+	}
+	if ok, _ := s.ConsumeEnrollCode("fresh"); ok {
+		t.Fatal("enroll code was reusable")
 	}
 }
 

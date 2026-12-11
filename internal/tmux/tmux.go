@@ -2,49 +2,95 @@ package tmux
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
+
+const defaultTimeout = 10 * time.Second
 
 type Client struct {
 	Bin string
+	// Timeout bounds every tmux invocation. A stuck tmux server must not pin a
+	// node request goroutine forever; tests lower it to keep failures fast.
+	Timeout time.Duration
 }
 
 func New(bin string) *Client {
 	if bin == "" {
 		bin = "tmux"
 	}
-	return &Client{Bin: bin}
+	return &Client{Bin: bin, Timeout: defaultTimeout}
+}
+
+func (c *Client) timeout() time.Duration {
+	if c.Timeout <= 0 {
+		return defaultTimeout
+	}
+	return c.Timeout
+}
+
+func (c *Client) command(args ...string) (*exec.Cmd, context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.timeout())
+	return exec.CommandContext(ctx, c.Bin, args...), ctx, cancel
+}
+
+// commandError turns a failed command into a readable error, distinguishing a
+// timeout from an ordinary tmux failure.
+func (c *Client) commandError(op string, err error, ctx context.Context, stderr string) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("tmux %s: timed out after %s", op, c.timeout())
+	}
+	var exitErr *exec.ExitError
+	if stderr == "" && errors.As(err, &exitErr) {
+		stderr = string(exitErr.Stderr)
+	}
+	if s := strings.TrimSpace(stderr); s != "" {
+		return fmt.Errorf("tmux %s: %v: %s", op, err, s)
+	}
+	return fmt.Errorf("tmux %s: %w", op, err)
 }
 
 func (c *Client) NewSession(name, cwd, command string) error {
-	cmd := exec.Command(c.Bin, "new-session", "-d", "-s", name, "-c", cwd, command)
+	cmd, ctx, cancel := c.command("new-session", "-d", "-s", name, "-c", cwd, command)
+	defer cancel()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("tmux new-session: %v: %s", err, strings.TrimSpace(stderr.String()))
+		return c.commandError("new-session", err, ctx, stderr.String())
 	}
 	return nil
 }
 
 func (c *Client) HasSession(name string) bool {
-	return exec.Command(c.Bin, "has-session", "-t", name).Run() == nil
+	cmd, _, cancel := c.command("has-session", "-t", name)
+	defer cancel()
+	return cmd.Run() == nil
 }
 
+// ListSessions returns the names of all sessions on the tmux server. It is used
+// to detect name collisions before creating a session. When no server is
+// running tmux exits 1 and writes "no server running" to stderr; that is an
+// empty list, not an error. Any other failure is returned.
 func (c *Client) ListSessions() ([]string, error) {
-	out, err := exec.Command(c.Bin, "list-sessions", "-F", "#{session_name}").Output()
-	if err != nil {
-		if strings.Contains(string(out), "no server running") || strings.Contains(err.Error(), "exit status 1") {
-			// tmux exits 1 when no server exists; this is not a failure for us.
+	cmd, ctx, cancel := c.command("list-sessions", "-F", "#{session_name}")
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && noServerRunning(stderr.String()) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, c.commandError("list-sessions", err, ctx, stderr.String())
 	}
 	var names []string
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			names = append(names, line)
 		}
@@ -52,12 +98,29 @@ func (c *Client) ListSessions() ([]string, error) {
 	return names, nil
 }
 
+func noServerRunning(stderr string) bool {
+	low := strings.ToLower(stderr)
+	if strings.Contains(low, "no server running") || strings.Contains(low, "no sessions") {
+		return true
+	}
+	// Linux tmux says "no server running"; macOS reports the missing socket as
+	// "error connecting to ... (No such file or directory)". Only treat that
+	// specific class as "no server", never a permission or path-length error.
+	if strings.Contains(low, "error connecting to") {
+		return strings.Contains(low, "no such file or directory") ||
+			strings.Contains(low, "connection refused") ||
+			strings.Contains(low, "connection reset by peer")
+	}
+	return false
+}
+
 func (c *Client) KillSession(name string) error {
-	cmd := exec.Command(c.Bin, "kill-session", "-t", name)
+	cmd, ctx, cancel := c.command("kill-session", "-t", name)
+	defer cancel()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("tmux kill-session: %v: %s", err, strings.TrimSpace(stderr.String()))
+		return c.commandError("kill-session", err, ctx, stderr.String())
 	}
 	return nil
 }
@@ -70,9 +133,11 @@ func (c *Client) Capture(name string, escape bool, lines int) (string, error) {
 	if escape {
 		args = append(args, "-e")
 	}
-	out, err := exec.Command(c.Bin, args...).Output()
+	cmd, ctx, cancel := c.command(args...)
+	defer cancel()
+	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("tmux capture-pane: %w", err)
+		return "", c.commandError("capture-pane", err, ctx, "")
 	}
 	return string(out), nil
 }
@@ -83,15 +148,18 @@ func (c *Client) SendText(name, text string) error {
 		return c.SendKey(name, "Enter")
 	}
 	buf := "neu-" + strconv.FormatInt(int64(len(text)), 10) + "-" + sanitizeName(name)
-	load := exec.Command(c.Bin, "load-buffer", "-b", buf, "-")
+	load, loadCtx, loadCancel := c.command("load-buffer", "-b", buf, "-")
+	defer loadCancel()
 	load.Stdin = strings.NewReader(text)
 	var stderr bytes.Buffer
 	load.Stderr = &stderr
 	if err := load.Run(); err != nil {
-		return fmt.Errorf("tmux load-buffer: %v: %s", err, strings.TrimSpace(stderr.String()))
+		return c.commandError("load-buffer", err, loadCtx, stderr.String())
 	}
-	if out, err := exec.Command(c.Bin, "paste-buffer", "-p", "-d", "-b", buf, "-t", name).CombinedOutput(); err != nil {
-		return fmt.Errorf("tmux paste-buffer: %v: %s", err, strings.TrimSpace(string(out)))
+	paste, pasteCtx, pasteCancel := c.command("paste-buffer", "-p", "-d", "-b", buf, "-t", name)
+	defer pasteCancel()
+	if out, err := paste.CombinedOutput(); err != nil {
+		return c.commandError("paste-buffer", err, pasteCtx, string(out))
 	}
 	return c.SendKey(name, "Enter")
 }
@@ -101,17 +169,21 @@ func (c *Client) SendKey(name, key string) error {
 	if !ok {
 		return fmt.Errorf("unsupported key %q", key)
 	}
-	out, err := exec.Command(c.Bin, "send-keys", "-t", name, k).CombinedOutput()
+	cmd, ctx, cancel := c.command("send-keys", "-t", name, k)
+	defer cancel()
+	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("tmux send-keys: %v: %s", err, strings.TrimSpace(string(out)))
+		return c.commandError("send-keys", err, ctx, string(out))
 	}
 	return nil
 }
 
 func (c *Client) PaneInfo(name string) (dead bool, code int, err error) {
-	out, err := exec.Command(c.Bin, "list-panes", "-t", name, "-F", "#{pane_dead}\t#{pane_dead_status}").Output()
+	cmd, ctx, cancel := c.command("list-panes", "-t", name, "-F", "#{pane_dead}\t#{pane_dead_status}")
+	defer cancel()
+	out, err := cmd.Output()
 	if err != nil {
-		return false, 0, err
+		return false, 0, c.commandError("list-panes", err, ctx, "")
 	}
 	line := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
 	parts := strings.SplitN(line, "\t", 2)
@@ -127,7 +199,9 @@ func (c *Client) Resize(name string, cols, rows int) error {
 		return nil
 	}
 	// resize-window is best effort; older tmux versions may not support it.
-	_ = exec.Command(c.Bin, "resize-window", "-t", name, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows)).Run()
+	cmd, _, cancel := c.command("resize-window", "-t", name, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows))
+	defer cancel()
+	_ = cmd.Run()
 	return nil
 }
 

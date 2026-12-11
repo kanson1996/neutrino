@@ -17,6 +17,7 @@ import (
 const (
 	updateCacheTTL = 30 * time.Minute
 	updatePushTTL  = 10 * time.Minute
+	maxPushedNodes = 1000
 )
 
 type updateState struct {
@@ -25,10 +26,27 @@ type updateState struct {
 	err     string
 	checked time.Time
 	pushed  map[string]time.Time
+	// now is injectable so tests can drive TTL/cap behaviour.
+	now func() time.Time
 }
 
 func newUpdateState() *updateState {
-	return &updateState{pushed: map[string]time.Time{}}
+	return &updateState{pushed: map[string]time.Time{}, now: time.Now}
+}
+
+func (u *updateState) clock() time.Time {
+	if u.now != nil {
+		return u.now()
+	}
+	return time.Now()
+}
+
+func (u *updateState) prunePushedLocked(now time.Time) {
+	for id, at := range u.pushed {
+		if now.Sub(at) >= updatePushTTL {
+			delete(u.pushed, id)
+		}
+	}
 }
 
 // status returns the cached release status, refreshing it at most every
@@ -64,16 +82,38 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-// markPushed throttles auto-upgrade announcements per node.
+// markPushed throttles auto-upgrade announcements per node. Expired entries
+// are pruned on each call and the map is capped, so a node that is removed or
+// renamed cannot leave state behind forever.
 func (u *updateState) markPushed(nodeID string) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	now := time.Now()
+	now := u.clock()
+	u.prunePushedLocked(now)
 	if now.Sub(u.pushed[nodeID]) < updatePushTTL {
 		return false
 	}
+	// Evict before inserting so the node that just pushed is never the victim
+	// (timestamps tie at millisecond resolution and map order is random).
+	if len(u.pushed) >= maxPushedNodes {
+		var oldestID string
+		var oldest time.Time
+		for id, at := range u.pushed {
+			if oldestID == "" || at.Before(oldest) {
+				oldestID, oldest = id, at
+			}
+		}
+		delete(u.pushed, oldestID)
+	}
 	u.pushed[nodeID] = now
 	return true
+}
+
+// forgetPushed drops throttling state for a removed node.
+func (u *updateState) forgetPushed(nodeID string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.pushed, nodeID)
 }
 
 type nodeUpdate struct {
@@ -116,7 +156,10 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Force bool `json:"force"`
 	}
-	_ = decodeJSON(r, &body)
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	st, err := s.updates.status(ctx, true)
@@ -152,6 +195,13 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Force bool `json:"force"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
 	nodeID := r.PathValue("id")
 	rec, err := s.st.GetNode(nodeID)
 	if err != nil {
@@ -162,10 +212,6 @@ func (s *Server) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, rec.Name+" 离线，无法升级")
 		return
 	}
-	var body struct {
-		Force bool `json:"force"`
-	}
-	_ = decodeJSON(r, &body)
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	st, err := s.updates.status(ctx, false)

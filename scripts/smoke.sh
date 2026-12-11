@@ -45,6 +45,9 @@ cwd=$(pwd)
 ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 printf '%s\n' '{"type":"assistant","sessionId":"'"$uuid"'","cwd":"'"$cwd"'","timestamp":"'"$ts"'","uuid":"a0","message":{"id":"m0","role":"assistant","content":[{"type":"text","text":"fake ready"}]}}' > "$file"
 echo "fake claude ready"
+# The node only sends the initial prompt once the TUI reports an explicit ready
+# screen; mimic the footer a real Claude Code session prints.
+echo "⏵⏵ auto mode on (shift+tab to cycle)"
 while IFS= read -r line; do
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   printf '%s\n' '{"type":"user","sessionId":"'"$uuid"'","cwd":"'"$cwd"'","timestamp":"'"$ts"'","uuid":"u1","message":{"role":"user","content":"smoke prompt"}}' >> "$file"

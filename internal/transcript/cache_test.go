@@ -227,6 +227,33 @@ func TestLastAssistantTextSharesCache(t *testing.T) {
 	}
 }
 
+func TestCacheSessionReusesParseAndReturnsSnapshot(t *testing.T) {
+	path, _ := cacheFixtures(t, "cache-session")
+	cache := NewCache(4)
+	sess, err := cache.Session(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sess.Messages) != 2 || sess.Meta.ID != "cache-session" {
+		t.Fatalf("unexpected snapshot: %+v", sess)
+	}
+	if full, _, _ := cache.entryStats(path); full != 1 {
+		t.Fatalf("Session did not populate the cache (%d full parses)", full)
+	}
+	// The snapshot must not alias the cached session.
+	sess.Messages[0].Blocks[0].Text = "mutated"
+	again, err := cache.Session(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Messages[0].Blocks[0].Text != "first" {
+		t.Fatalf("snapshot mutation leaked into the cache: %q", again.Messages[0].Blocks[0].Text)
+	}
+	if full, _, _ := cache.entryStats(path); full != 1 {
+		t.Fatalf("Session reparsed the file (%d full parses)", full)
+	}
+}
+
 func TestCacheLimitAndLRU(t *testing.T) {
 	pathA, _ := cacheFixtures(t, "cache-a")
 	cache := NewCache(1)

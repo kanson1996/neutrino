@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,12 @@ import (
 	"github.com/kanson1996/neutrino/internal/transcript"
 )
 
+// tuiReadyTimeout bounds how long a create/resume waits for Claude's TUI.
+// Sending keys into an unrecognized screen (a trust dialog, the splash) can
+// confirm a destructive default, so the default is to give the user time to
+// answer the dialog in the terminal and only then fail with a clear error.
+const tuiReadyTimeout = 30 * time.Second
+
 type Manager struct {
 	cfg         *config.NodeConfig
 	tmux        *tmux.Client
@@ -30,6 +37,21 @@ type Manager struct {
 	transcripts *transcript.Cache
 	mu          sync.RWMutex
 	overlay     map[string]string
+
+	// notify lets the manager surface prompt-readiness failures to the hub
+	// without importing Node (which owns the outbound queue).
+	notify func(*protocol.Notification)
+	// Timeouts are fields so tests can shorten them.
+	promptReadyTimeout time.Duration
+	resumeReadyTimeout time.Duration
+
+	resumeMu sync.Mutex
+	resumes  map[string]*resumeLock
+}
+
+type resumeLock struct {
+	mu   sync.Mutex
+	refs int // guarded by Manager.resumeMu
 }
 
 type Terminal struct {
@@ -80,9 +102,46 @@ func NewManager(cfg *config.NodeConfig) (*Manager, error) {
 	}
 	return &Manager{
 		cfg: cfg, tmux: tmux.New(cfg.TmuxBin), state: st, data: data,
-		transcripts: transcript.NewCache(8),
-		overlay:     map[string]string{},
+		transcripts:        transcript.NewCache(8),
+		overlay:            map[string]string{},
+		promptReadyTimeout: tuiReadyTimeout,
+		resumeReadyTimeout: tuiReadyTimeout,
+		resumes:            map[string]*resumeLock{},
 	}, nil
+}
+
+// SetNotifier wires notifications (e.g. "terminal not ready") into the node's
+// outbound queue.
+func (m *Manager) SetNotifier(fn func(*protocol.Notification)) {
+	m.notify = fn
+}
+
+func (m *Manager) notifyPromptNotReady(id string, st sessionState, err error) {
+	if m.notify == nil {
+		return
+	}
+	title := st.Title
+	if title == "" {
+		title = id
+	}
+	body := fmt.Sprintf("会话「%s」的初始消息未发送：%v", title, err)
+	m.notify(&protocol.Notification{
+		ID:        fmt.Sprintf("%d-%s", protocol.NowMillis(), newUUID()[:8]),
+		NodeID:    m.cfg.NodeID,
+		NodeName:  m.cfg.Name,
+		SessionID: id,
+		Kind:      "warning",
+		Title:     "终端未就绪",
+		Body:      body,
+		CreatedAt: protocol.NowMillis(),
+	})
+}
+
+// Close flushes pending state writes so a clean shutdown does not lose the
+// last status updates. It is safe to call once; put/flush remain usable in
+// tests that only exercise the store directly.
+func (m *Manager) Close() error {
+	return m.state.close()
 }
 
 func (m *Manager) List() ([]protocol.SessionInfo, error) {
@@ -190,7 +249,6 @@ func (m *Manager) Create(p protocol.CreateSessionParams) (protocol.SessionInfo, 
 		title = "新会话"
 	}
 	id := authUUID()
-	name := tmuxName(id)
 	args := []string{"--session-id", id, "-n", title}
 	if p.Model != "" {
 		args = append(args, "--model", p.Model)
@@ -202,7 +260,8 @@ func (m *Manager) Create(p protocol.CreateSessionParams) (protocol.SessionInfo, 
 		args = append(args, "--permission-mode", p.PermissionMode)
 	}
 	command := commandLine(m.cfg.ClaudeBin, args...)
-	if err := m.tmux.NewSession(name, cwd, command); err != nil {
+	name, err := m.createTmux(id, cwd, command)
+	if err != nil {
 		return protocol.SessionInfo{}, err
 	}
 	if err := m.waitSession(name, 3*time.Second); err != nil {
@@ -219,7 +278,9 @@ func (m *Manager) Create(p protocol.CreateSessionParams) (protocol.SessionInfo, 
 	}
 	if strings.TrimSpace(p.Prompt) != "" {
 		go func() {
-			if !m.waitPromptReady(id, 5*time.Minute) {
+			if err := m.waitPromptReady(id, m.promptReadyTimeout); err != nil {
+				log.Printf("session %s: initial prompt not sent: %v", id, err)
+				m.notifyPromptNotReady(id, st, err)
 				return
 			}
 			_ = m.Input(id, protocol.InputParams{Text: p.Prompt})
@@ -228,22 +289,25 @@ func (m *Manager) Create(p protocol.CreateSessionParams) (protocol.SessionInfo, 
 	return m.infoFromState(st), nil
 }
 
+var errTerminalNotReady = errors.New("终端未就绪：请在终端处理信任对话框，或等待 Claude 启动完成后重试")
+
 // waitPromptReady waits until Claude's TUI can accept the initial prompt.
 // Startup dialogs (notably the folder-trust prompt) must never receive it:
 // typing there plus Enter confirms the highlighted default ("No, exit"), which
 // kills the session before it starts. While a dialog is showing, the session is
-// marked waiting so the UI asks the user to handle it in the terminal.
-func (m *Manager) waitPromptReady(id string, timeout time.Duration) bool {
+// marked waiting so the UI asks the user to handle it in the terminal. An
+// unrecognized screen is also not ready: only an explicit ready marker lets the
+// prompt through.
+func (m *Manager) waitPromptReady(id string, timeout time.Duration) error {
 	st, ok := m.state.get(id)
 	if !ok {
-		return false
+		return fmt.Errorf("session %s is not managed by neutrino", id)
 	}
-	start := time.Now()
-	deadline := start.Add(timeout)
+	deadline := time.Now().Add(timeout)
 	waiting := false
 	for time.Now().Before(deadline) {
 		if !m.tmux.HasSession(st.Tmux) {
-			return false
+			return errors.New("Claude 启动后立即退出，无法发送初始消息")
 		}
 		text, err := m.tmux.Capture(st.Tmux, false, 60)
 		if err == nil {
@@ -257,21 +321,48 @@ func (m *Manager) waitPromptReady(id string, timeout time.Duration) bool {
 				if waiting {
 					m.setStatus(id, protocol.StatusRunning)
 				}
-				return true
-			case !waiting && time.Since(start) > 2*time.Second:
-				// No recognizable dialog or prompt (e.g. a test double): send anyway.
-				return true
+				return nil
 			}
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	return false
+	return errTerminalNotReady
+}
+
+// startupDialogMarkers is the table used to recognize a blocking startup dialog.
+// It is intentionally multilingual: a localized TUI must not be mistaken for a
+// ready prompt, because the initial message would answer the dialog.
+var startupDialogMarkers = []string{
+	"trust this folder",
+	"trust the files in this folder",
+	"enter to confirm",
+	"esc to cancel",
+	"信任此文件夹",
+	"信任此文件夾",
+	"信任此資料夾",
+	"信任此目录",
+	"信任当前文件夹",
+	"回车确认",
+	"按回车确认",
+	"确认并继续",
+	"esc 取消",
+	"按 esc 取消",
+	"このフォルダを信頼",
+	"enter で確認",
+	"esc でキャンセル",
+	"confiar en esta carpeta",
+	"enter para confirmar",
+	"esc para cancelar",
 }
 
 func startupDialogVisible(pane string) bool {
 	low := strings.ToLower(pane)
-	return strings.Contains(low, "trust this folder") ||
-		(strings.Contains(low, "enter to confirm") && strings.Contains(low, "esc to cancel"))
+	for _, marker := range startupDialogMarkers {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func claudeInputReady(pane string) bool {
@@ -288,6 +379,14 @@ func claudeReady(pane string) bool {
 }
 
 func (m *Manager) Resume(id string) (protocol.SessionInfo, error) {
+	if !transcript.ValidID(id) {
+		return protocol.SessionInfo{}, fmt.Errorf("invalid session id %q", id)
+	}
+	// Serialize resumes of the same session: two concurrent requests would both
+	// rename/back up the transcript and race to create the same tmux session.
+	// The second one waits and then returns the already-live session.
+	unlock := m.lockResume(id)
+	defer unlock()
 	if st, ok := m.state.get(id); ok && m.tmux.HasSession(st.Tmux) {
 		return m.infoFromState(st), nil
 	}
@@ -343,10 +442,10 @@ func (m *Manager) Resume(id string) (protocol.SessionInfo, error) {
 	if _, err := config.EnsureWithinRoots(cwd, m.cfg.AllowedRoots); err != nil {
 		return protocol.SessionInfo{}, err
 	}
-	name := tmuxName(id)
 	args := []string{"--resume", id, "-n", title}
 	command := commandLine(m.cfg.ClaudeBin, args...)
-	if err := m.tmux.NewSession(name, cwd, command); err != nil {
+	name, err := m.createTmux(id, cwd, command)
+	if err != nil {
 		return protocol.SessionInfo{}, err
 	}
 	now := protocol.NowMillis()
@@ -356,7 +455,7 @@ func (m *Manager) Resume(id string) (protocol.SessionInfo, error) {
 	}
 	// tmux reports the session as created even when Claude immediately exits,
 	// so wait for the TUI before telling the user the resume worked.
-	if err := m.waitResumeStarted(id, name, 5*time.Second); err != nil {
+	if err := m.waitResumeStarted(id, name, m.resumeReadyTimeout); err != nil {
 		if m.tmux.HasSession(name) {
 			_ = m.tmux.KillSession(name)
 		}
@@ -373,10 +472,10 @@ func (m *Manager) Resume(id string) (protocol.SessionInfo, error) {
 // waitResumeStarted distinguishes a working resumed session from one whose
 // Claude process exited during startup. While a startup dialog is visible the
 // session is marked waiting so the UI disables the composer and asks the user
-// to answer it in the terminal.
+// to answer it in the terminal. It never guesses: an unrecognized screen keeps
+// waiting until the explicit ready marker appears or the timeout expires.
 func (m *Manager) waitResumeStarted(id, name string, timeout time.Duration) error {
-	start := time.Now()
-	deadline := start.Add(timeout)
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if !m.tmux.HasSession(name) {
 			return errors.New("Claude 启动后立即退出，无法恢复该会话")
@@ -392,14 +491,9 @@ func (m *Manager) waitResumeStarted(id, name string, timeout time.Duration) erro
 				return nil
 			}
 		}
-		if time.Since(start) > 2500*time.Millisecond {
-			// Alive with a layout we don't recognize (fake claude in tests,
-			// older TUI, or a transient capture failure). Treat it as started.
-			return nil
-		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(200 * time.Millisecond)
 	}
-	return errors.New("Claude 启动超时，请打开终端查看")
+	return errTerminalNotReady
 }
 
 // watchStartupDialog flips the session back to running once the user has
@@ -625,6 +719,88 @@ func (m *Manager) waitSession(name string, timeout time.Duration) error {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return fmt.Errorf("tmux session %s did not start", name)
+}
+
+// lockResume returns an unlock function for the per-session resume mutex.
+// Entries are reference-counted and dropped once the last waiter is done, so
+// the map only holds ids with resumes in flight.
+func (m *Manager) lockResume(id string) func() {
+	m.resumeMu.Lock()
+	l := m.resumes[id]
+	if l == nil {
+		l = &resumeLock{}
+		m.resumes[id] = l
+	}
+	l.refs++
+	m.resumeMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		m.resumeMu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(m.resumes, id)
+		}
+		m.resumeMu.Unlock()
+	}
+}
+
+// tmuxCandidates lists names to try, shortest (and historical) first. A state
+// entry's Tmux field always wins so existing sessions keep working, then the
+// 8-char prefix is kept for compatibility, followed by longer prefixes up to the
+// full id to resolve collisions.
+func (m *Manager) tmuxCandidates(id string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(name string) {
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	if st, ok := m.state.get(id); ok {
+		add(st.Tmux)
+	}
+	for _, n := range []int{8, 12, 16} {
+		if len(id) > n {
+			add("neu-" + id[:n])
+		}
+	}
+	add("neu-" + id)
+	return out
+}
+
+func duplicateTmuxSession(err error) bool {
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "duplicate session") || strings.Contains(s, "already exists")
+}
+
+// createTmux creates a detached tmux session, retrying with a longer id prefix
+// when the short name is already used by an unrelated session.
+func (m *Manager) createTmux(id, cwd, command string) (string, error) {
+	candidates := m.tmuxCandidates(id)
+	inUse := map[string]bool{}
+	names, listErr := m.tmux.ListSessions()
+	if listErr == nil {
+		for _, name := range names {
+			inUse[name] = true
+		}
+	}
+	for _, name := range candidates {
+		// When list-sessions is unavailable, fall back to probing each name.
+		if inUse[name] || (listErr != nil && m.tmux.HasSession(name)) {
+			continue
+		}
+		if err := m.tmux.NewSession(name, cwd, command); err != nil {
+			if duplicateTmuxSession(err) {
+				continue
+			}
+			return "", err
+		}
+		return name, nil
+	}
+	return "", fmt.Errorf("tmux 会话名冲突，无法为会话 %s 创建终端", id)
 }
 
 func tmuxName(id string) string {
