@@ -6,7 +6,7 @@
 
 ## 开发环境
 
-- **Go 1.24+**：以 `go.mod` 里声明的版本为准。
+- **Go 1.26.12+**：以 `go.mod` 里声明的版本为准。
 - **Node 20+**：只在构建前端（esbuild + `web/src`）时需要。
 - **tmux**：会话和终端都跑在 tmux 里，集成测试与 `make smoke` 依赖它。
 - **Claude Code CLI**：`claude` 需要在 `PATH` 里；自动化测试使用 fake claude，不消耗模型额度。

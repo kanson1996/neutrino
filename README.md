@@ -99,7 +99,7 @@ What you download is a single `neu` executable (hub, node, and CLI are the same 
 
 ## Quick start (local)
 
-Dependencies: Go 1.24+, Node 20+ (only for building the frontend), tmux, Claude Code CLI.
+Dependencies: Go 1.26.12+, Node 20+ (only for building the frontend), tmux, Claude Code CLI.
 
 ```bash
 make build                  # npm ci + esbuild + go build -> bin/neu (native architecture only)
