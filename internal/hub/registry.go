@@ -32,24 +32,48 @@ func (c *nodeConn) write(ctx context.Context, env *protocol.Envelope) error {
 	return c.ws.Write(ctx, websocket.MessageText, b)
 }
 
+const (
+	defaultNodePingInterval = 20 * time.Second
+	defaultNodePingTimeout  = 10 * time.Second
+	defaultNodeOfflineAfter = 60 * time.Second
+)
+
 type Registry struct {
-	mu        sync.Mutex
-	conns     map[string]*nodeConn
-	onEvent   func(nodeID string, env *protocol.Envelope)
-	onTerm    func(nodeID string, env *protocol.Envelope)
-	onHello   func(nodeID string, hello protocol.NodeHello)
-	onOffline func(nodeID string)
+	mu           sync.Mutex
+	conns        map[string]*nodeConn
+	onEvent      func(nodeID string, env *protocol.Envelope)
+	onTerm       func(nodeID string, env *protocol.Envelope)
+	onHello      func(nodeID string, hello protocol.NodeHello)
+	onOffline    func(nodeID string)
+	pingInterval time.Duration
+	pingTimeout  time.Duration
+	offlineAfter time.Duration
 }
 
 func NewRegistry() *Registry {
-	return &Registry{conns: map[string]*nodeConn{}}
+	return &Registry{
+		conns:        map[string]*nodeConn{},
+		pingInterval: defaultNodePingInterval,
+		pingTimeout:  defaultNodePingTimeout,
+		offlineAfter: defaultNodeOfflineAfter,
+	}
 }
 
 func (r *Registry) Online(id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, ok := r.conns[id]
-	return ok
+	return r.onlineLocked(r.conns[id])
+}
+
+func (r *Registry) onlineLocked(c *nodeConn) bool {
+	if c == nil {
+		return false
+	}
+	ttl := r.offlineAfter
+	if ttl <= 0 {
+		ttl = defaultNodeOfflineAfter
+	}
+	return time.Since(c.lastSeen) <= ttl
 }
 
 func (r *Registry) LastSeen(id string) int64 {
@@ -74,11 +98,22 @@ func (r *Registry) Hello(id string) (protocol.NodeHello, bool) {
 func (r *Registry) Serve(ctx context.Context, nodeID string, ws *websocket.Conn) {
 	c := &nodeConn{id: nodeID, ws: ws, pending: map[string]chan *protocol.Envelope{}, lastSeen: time.Now()}
 	r.mu.Lock()
-	if old := r.conns[nodeID]; old != nil {
-		_ = old.ws.Close(websocket.StatusGoingAway, "replaced by newer connection")
-	}
+	old := r.conns[nodeID]
+	// Install the replacement before closing the old connection so its read
+	// loop sees current=false and does not run the offline cleanup twice.
 	r.conns[nodeID] = c
 	r.mu.Unlock()
+	if old != nil {
+		// CloseNow rather than Close: the old Serve goroutine owns the read
+		// lock, so a graceful close handshake could block for seconds.
+		_ = old.ws.CloseNow()
+		// The node restarted or recovered its network. Terminals the browser
+		// opened against the old connection no longer exist on the node, so
+		// close them instead of leaving the browser with a frozen terminal.
+		if r.onOffline != nil {
+			r.onOffline(nodeID)
+		}
+	}
 	defer func() {
 		r.mu.Lock()
 		current := r.conns[nodeID] == c
@@ -97,6 +132,10 @@ func (r *Registry) Serve(ctx context.Context, nodeID string, ws *websocket.Conn)
 			r.onOffline(nodeID)
 		}
 	}()
+
+	pingCtx, stopPing := context.WithCancel(ctx)
+	defer stopPing()
+	go r.keepAlive(pingCtx, c)
 
 	for {
 		_, data, err := ws.Read(ctx)
@@ -152,11 +191,51 @@ func (r *Registry) Serve(ctx context.Context, nodeID string, ws *websocket.Conn)
 	}
 }
 
+// keepAlive pings the node so a half-open TCP connection is detected even
+// when the node cannot send application heartbeats. Ping requires a concurrent
+// reader, which Serve provides for the lifetime of the connection.
+func (r *Registry) keepAlive(ctx context.Context, c *nodeConn) {
+	if r.pingInterval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(r.pingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		timeout := r.pingTimeout
+		if timeout <= 0 {
+			timeout = defaultNodePingTimeout
+		}
+		pingCtx, cancel := context.WithTimeout(ctx, timeout)
+		err := c.ws.Ping(pingCtx)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			// Closing the socket unblocks Serve's Read; its defer removes the
+			// connection and invokes onOffline (terminal cleanup included).
+			_ = c.ws.CloseNow()
+			return
+		}
+		r.mu.Lock()
+		if r.conns[c.id] == c {
+			c.lastSeen = time.Now()
+		}
+		r.mu.Unlock()
+	}
+}
+
 func (r *Registry) Call(ctx context.Context, nodeID, method, sessionID string, params any, out any) error {
 	r.mu.Lock()
 	c := r.conns[nodeID]
+	online := r.onlineLocked(c)
 	r.mu.Unlock()
-	if c == nil {
+	if !online {
 		return fmt.Errorf("node %s is offline", nodeID)
 	}
 	var raw json.RawMessage
@@ -205,8 +284,9 @@ func (r *Registry) Call(ctx context.Context, nodeID, method, sessionID string, p
 func (r *Registry) Send(nodeID string, env *protocol.Envelope) error {
 	r.mu.Lock()
 	c := r.conns[nodeID]
+	online := r.onlineLocked(c)
 	r.mu.Unlock()
-	if c == nil {
+	if !online {
 		return fmt.Errorf("node %s is offline", nodeID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -4,10 +4,12 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +36,12 @@ func (s *Server) handleEnrollCode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
+	ip := s.clientIP(r)
+	if !s.enrollLimiter.allow(ip) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(enrollWindow.Seconds())))
+		writeError(w, http.StatusTooManyRequests, "too many enrollment attempts; try again later")
+		return
+	}
 	var req protocol.EnrollRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request")
@@ -46,9 +54,13 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
+		s.enrollLimiter.fail(ip)
+		// Never log the attempted code: it is a credential.
+		log.Printf("enroll: rejected invalid or expired code from %s", ip)
 		writeError(w, http.StatusUnauthorized, "enrollment code is invalid or expired")
 		return
 	}
+	s.enrollLimiter.succeed(ip)
 	nodeID := auth.NewUUID()
 	token := nodeID + "." + auth.RandomToken(32)
 	rec := &store.NodeRecord{

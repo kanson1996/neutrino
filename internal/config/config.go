@@ -156,6 +156,8 @@ func writeJSON(path string, v any) error {
 
 // EnsureWithinRoots checks that path exists, is a directory and is inside one
 // of the configured roots. An empty roots list falls back to the user's home.
+// It performs a lexical check first, then resolves symlinks on both the root
+// and the candidate so a symlink inside a root cannot point outside it.
 func EnsureWithinRoots(path string, roots []string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", fmt.Errorf("directory is required")
@@ -165,6 +167,25 @@ func EnsureWithinRoots(path string, roots []string) (string, error) {
 		return "", err
 	}
 	abs = filepath.Clean(abs)
+	if len(roots) == 0 {
+		roots = []string{HomeDir()}
+	}
+	absRoots := make([]string, 0, len(roots))
+	lexical := false
+	for _, root := range roots {
+		r, err := filepath.Abs(root)
+		if err != nil {
+			continue
+		}
+		r = filepath.Clean(r)
+		absRoots = append(absRoots, r)
+		if withinRoot(r, abs) {
+			lexical = true
+		}
+	}
+	if !lexical {
+		return "", fmt.Errorf("directory %s is outside allowed roots", abs)
+	}
 	st, err := os.Stat(abs)
 	if err != nil {
 		return "", fmt.Errorf("directory does not exist: %w", err)
@@ -172,18 +193,53 @@ func EnsureWithinRoots(path string, roots []string) (string, error) {
 	if !st.IsDir() {
 		return "", fmt.Errorf("%s is not a directory", abs)
 	}
-	if len(roots) == 0 {
-		roots = []string{HomeDir()}
+	resolved, err := resolvePath(abs)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve %s: %w", abs, err)
 	}
-	for _, root := range roots {
-		r, err := filepath.Abs(root)
+	for _, root := range absRoots {
+		realRoot, err := filepath.EvalSymlinks(root)
 		if err != nil {
 			continue
 		}
-		rel, err := filepath.Rel(filepath.Clean(r), abs)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if withinRoot(realRoot, resolved) {
 			return abs, nil
 		}
 	}
 	return "", fmt.Errorf("directory %s is outside allowed roots", abs)
+}
+
+func withinRoot(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// resolvePath canonicalizes path with EvalSymlinks. If the final components do
+// not exist yet, it resolves the nearest existing parent and appends the
+// remaining (cleaned) components.
+func resolvePath(path string) (string, error) {
+	p := filepath.Clean(path)
+	var remainder []string
+	for {
+		real, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			if len(remainder) > 0 {
+				parts := append([]string{real}, remainder...)
+				return filepath.Join(parts...), nil
+			}
+			return real, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return "", err
+		}
+		remainder = append([]string{filepath.Base(p)}, remainder...)
+		p = parent
+	}
 }

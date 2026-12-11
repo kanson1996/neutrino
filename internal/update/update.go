@@ -337,7 +337,10 @@ func VerifyChecksum(path, want string) error {
 	return nil
 }
 
-// VerifyVersion runs the downloaded binary and makes sure it reports want.
+// VerifyVersion runs the downloaded binary and makes sure its `neutrino
+// version` output names exactly want. Token matching is deliberate: v0.1.10
+// must not satisfy v0.1.1, and a prerelease token must not satisfy the final
+// version.
 func VerifyVersion(path, want string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -345,10 +348,38 @@ func VerifyVersion(path, want string) error {
 	if err != nil {
 		return fmt.Errorf("新二进制无法运行：%v %s", err, strings.TrimSpace(string(out)))
 	}
-	if want = strings.TrimPrefix(strings.TrimSpace(want), "v"); want != "" && !strings.Contains(string(out), want) {
-		return fmt.Errorf("新二进制版本不符（期望 %s）：%s", want, strings.TrimSpace(string(out)))
+	want = strings.TrimPrefix(strings.TrimSpace(want), "v")
+	if want == "" {
+		return fmt.Errorf("期望版本为空")
+	}
+	firstLine := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
+	fields := strings.Fields(firstLine)
+	if len(fields) < 2 || fields[0] != "neutrino" {
+		return fmt.Errorf("无法解析新二进制的版本输出：%s", firstLine)
+	}
+	got := strings.TrimPrefix(fields[1], "v")
+	if got != want {
+		return fmt.Errorf("新二进制版本不符（期望 %s，实际 %s）：%s", want, got, firstLine)
 	}
 	return nil
+}
+
+// verifyDownloaded enforces the release's checksums file. Releases always
+// publish checksums.txt; a missing file or an unlisted asset is treated as a
+// failed verification rather than silently skipping the check.
+func verifyDownloaded(ctx context.Context, client *http.Client, sumsURL, asset, path, token string) error {
+	if sumsURL == "" {
+		return fmt.Errorf("release 缺少 checksums.txt，拒绝安装")
+	}
+	sums, err := FetchChecksums(ctx, client, sumsURL, token)
+	if err != nil {
+		return err
+	}
+	want, ok := sums[asset]
+	if !ok || strings.TrimSpace(want) == "" {
+		return fmt.Errorf("checksums.txt 中没有 %s，拒绝安装", asset)
+	}
+	return VerifyChecksum(path, want)
 }
 
 // ReplaceExecutable atomically swaps newPath into place of the running binary,
@@ -427,16 +458,8 @@ func (c *Client) SelfUpdate(ctx context.Context, current, commit string, force b
 	if err := Download(ctx, c.HTTP, dlURL, tmp, c.Token); err != nil {
 		return st, err
 	}
-	if sumURL := rel.assets["checksums.txt"]; sumURL != "" {
-		sums, err := FetchChecksums(ctx, c.HTTP, sumURL, c.Token)
-		if err != nil {
-			return st, err
-		}
-		if want := sums[st.Asset]; want != "" {
-			if err := VerifyChecksum(tmp, want); err != nil {
-				return st, err
-			}
-		}
+	if err := verifyDownloaded(ctx, c.HTTP, rel.assets["checksums.txt"], st.Asset, tmp, c.Token); err != nil {
+		return st, err
 	}
 	if _, err := Install(tmp, st.Latest); err != nil {
 		return st, err

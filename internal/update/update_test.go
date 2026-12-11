@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -134,6 +135,72 @@ func TestDownloadChecksumAndVerifyVersion(t *testing.T) {
 	good, _ := fileSHA256(dest)
 	if err := VerifyChecksum(dest, good); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVerifyVersionRequiresExactToken(t *testing.T) {
+	dir := t.TempDir()
+	writeScript := func(name, line string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho '"+line+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	v110 := writeScript("v110", "neutrino v0.1.10 (linux/amd64)")
+	if err := VerifyVersion(v110, "v0.1.10"); err != nil {
+		t.Fatalf("exact version rejected: %v", err)
+	}
+	if err := VerifyVersion(v110, "v0.1.1"); err == nil {
+		t.Fatal("prefix version v0.1.1 matched v0.1.10")
+	}
+	prerelease := writeScript("pre", "neutrino v0.1.10-rc1 (linux/amd64)")
+	if err := VerifyVersion(prerelease, "v0.1.10"); err == nil {
+		t.Fatal("prerelease matched the final version")
+	}
+	garbage := writeScript("garbage", "neutrino version 0.1.10")
+	if err := VerifyVersion(garbage, "v0.1.10"); err == nil {
+		t.Fatal("unstructured version output accepted")
+	}
+	if err := VerifyVersion(v110, ""); err == nil {
+		t.Fatal("empty expected version accepted")
+	}
+}
+
+func TestVerifyDownloadedRequiresChecksums(t *testing.T) {
+	dir := t.TempDir()
+	asset := filepath.Join(dir, "neu-linux-amd64")
+	if err := os.WriteFile(asset, []byte("new binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := fileSHA256(asset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checksums string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(checksums))
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	if err := verifyDownloaded(ctx, srv.Client(), "", "neu-linux-amd64", asset, ""); err == nil {
+		t.Fatal("missing checksums.txt was accepted")
+	}
+
+	checksums = sum + "  other-asset\n"
+	if err := verifyDownloaded(ctx, srv.Client(), srv.URL, "neu-linux-amd64", asset, ""); err == nil {
+		t.Fatal("checksums without the asset were accepted")
+	}
+
+	checksums = strings.Repeat("0", 64) + "  neu-linux-amd64\n"
+	if err := verifyDownloaded(ctx, srv.Client(), srv.URL, "neu-linux-amd64", asset, ""); err == nil {
+		t.Fatal("wrong checksum was accepted")
+	}
+
+	checksums = sum + "  neu-linux-amd64\n"
+	if err := verifyDownloaded(ctx, srv.Client(), srv.URL, "neu-linux-amd64", asset, ""); err != nil {
+		t.Fatalf("valid checksum rejected: %v", err)
 	}
 }
 

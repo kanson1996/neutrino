@@ -90,13 +90,26 @@ func RandomToken(nBytes int) string {
 
 func RandomPassword(n int) string {
 	const alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+	// Rejection sampling avoids the slight bias of raw[i] % len(alphabet):
+	// bytes in [limit, 256) are discarded because they do not divide evenly
+	// across the 54-character alphabet.
+	const limit = 256 - (256 % len(alphabet))
 	b := make([]byte, n)
 	raw := make([]byte, n)
-	if _, err := rand.Read(raw); err != nil {
-		panic(err)
-	}
-	for i := range b {
-		b[i] = alphabet[int(raw[i])%len(alphabet)]
+	for i := 0; i < n; {
+		if _, err := rand.Read(raw); err != nil {
+			panic(err)
+		}
+		for _, v := range raw {
+			if int(v) >= limit {
+				continue
+			}
+			b[i] = alphabet[int(v)%len(alphabet)]
+			i++
+			if i == n {
+				break
+			}
+		}
 	}
 	return string(b)
 }

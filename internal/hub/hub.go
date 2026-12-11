@@ -34,6 +34,8 @@ const (
 	loginWindow        = 5 * time.Minute
 	loginMaxFailures   = 10
 	loginVerifyWorkers = 3
+	enrollWindow       = time.Minute
+	enrollMaxFailures  = 10
 )
 
 type Server struct {
@@ -44,6 +46,7 @@ type Server struct {
 	cookieSecret   []byte
 	publicURL      string
 	limiter        *loginLimiter
+	enrollLimiter  *loginLimiter
 	loginSem       chan struct{}
 	trustedProxies []netip.Prefix
 	streams        *streamRegistry
@@ -74,6 +77,7 @@ func New(cfg *config.HubConfig) (*Server, error) {
 		cookieSecret:   []byte(cfg.CookieSecret),
 		publicURL:      strings.TrimRight(cfg.PublicURL, "/"),
 		limiter:        newLoginLimiter(),
+		enrollLimiter:  newFailureLimiter(enrollMaxFailures, enrollWindow),
 		loginSem:       make(chan struct{}, loginVerifyWorkers),
 		trustedProxies: proxies,
 		streams:        newStreamRegistry(),
@@ -150,11 +154,31 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// newHubHTTPServer applies the hub's HTTP limits. WriteTimeout is left unset:
+// WebSocket upgrades hijack the connection (clearing its deadlines), but the
+// self-update handler can legitimately take minutes while downloading, so a
+// short deadline would abort it. ReadTimeout, ReadHeaderTimeout, IdleTimeout
+// and MaxHeaderBytes still bound slow clients and header floods.
+func newHubHTTPServer(addr string, handler http.Handler, tlsConfig *tls.Config) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		TLSConfig:         tlsConfig,
+		ReadTimeout:       30 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+}
+
 func (s *Server) Run(ctx context.Context) error {
 	handler := s.Handler()
 	go s.updateLoop(ctx)
+	if s.cfg.PublicURL == "" {
+		log.Printf("warning: public_url is not configured; links will use the request Host header. Set --public-url (or public_url in hub.json) to pin the hub address.")
+	}
 	if s.cfg.Domain == "" {
-		srv := &http.Server{Addr: s.cfg.Listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+		srv := newHubHTTPServer(s.cfg.Listen, handler, nil)
 		go func() {
 			<-ctx.Done()
 			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -175,17 +199,13 @@ func (s *Server) Run(ctx context.Context) error {
 		HostPolicy: autocert.HostWhitelist(s.cfg.Domain),
 		Cache:      autocert.DirCache(certDir),
 	}
-	httpSrv := &http.Server{
-		Addr: ":80",
-		Handler: m.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, "https://"+r.Host+r.URL.String(), http.StatusPermanentRedirect)
-		})),
-	}
-	httpsSrv := &http.Server{
-		Addr:      ":443",
-		Handler:   handler,
-		TLSConfig: &tls.Config{GetCertificate: m.GetCertificate, MinVersion: tls.VersionTLS12},
-	}
+	httpSrv := newHubHTTPServer(":80", m.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://"+r.Host+r.URL.String(), http.StatusPermanentRedirect)
+	})), nil)
+	// Redirects finish immediately; bound slow readers here too.
+	httpSrv.WriteTimeout = 30 * time.Second
+	httpsSrv := newHubHTTPServer(":443", handler,
+		&tls.Config{GetCertificate: m.GetCertificate, MinVersion: tls.VersionTLS12})
 	go func() { _ = httpSrv.ListenAndServe() }()
 	go func() {
 		<-ctx.Done()
@@ -229,7 +249,7 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 		return false
 	}
 	if strings.EqualFold(u.Host, r.Host) {
@@ -240,8 +260,7 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 			return true
 		}
 	}
-	host := u.Hostname()
-	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+	return false
 }
 
 func (s *Server) isSecure(r *http.Request) bool {
@@ -259,7 +278,105 @@ func (s *Server) baseURL(r *http.Request) string {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	return scheme + "://" + r.Host
+	host, ok := sanitizeHost(r.Host)
+	if !ok {
+		// r.Host is attacker-controlled when the hub is exposed directly. Never
+		// echo a malformed value into links or the install script.
+		log.Printf("warning: ignoring malformed Host header %q", r.Host)
+		host = "127.0.0.1:8787"
+		if s.cfg != nil {
+			if listen, ok := sanitizeHost(s.cfg.Listen); ok && usableListenHost(listen) {
+				host = listen
+			}
+		}
+	}
+	return scheme + "://" + host
+}
+
+// sanitizeHost validates a Host header value: a DNS name plus optional port,
+// or an IP literal (IPv6 in brackets). It returns a normalized host or false.
+func sanitizeHost(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 255 {
+		return "", false
+	}
+	var host, port string
+	if strings.HasPrefix(raw, "[") {
+		if h, p, err := net.SplitHostPort(raw); err == nil {
+			host, port = h, p
+		} else if strings.HasSuffix(raw, "]") {
+			host = raw[1 : len(raw)-1]
+		} else {
+			return "", false
+		}
+	} else if h, p, err := net.SplitHostPort(raw); err == nil {
+		host, port = h, p
+	} else if strings.Count(raw, ":") > 1 {
+		// IPv6 literals must be bracketed when used in a URL/Host header.
+		return "", false
+	} else {
+		host = raw
+	}
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", false
+		}
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "" {
+		return "", false
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if ip.Is6() && port == "" {
+			host = "[" + ip.String() + "]"
+		} else {
+			host = ip.String()
+		}
+	} else if !validDNSName(host) {
+		return "", false
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	}
+	return host, true
+}
+
+func validDNSName(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+			if c == '-' && (i == 0 || i == len(label)-1) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func usableListenHost(host string) bool {
+	h := host
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		h = parsed
+	}
+	h = strings.Trim(h, "[]")
+	if h == "" {
+		return false
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		return !ip.IsUnspecified()
+	}
+	return true
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -302,7 +419,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	// Match the login cookie's attributes so browsers replace it reliably.
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: "", Path: "/", HttpOnly: true,
+		Secure: s.isSecure(r), SameSite: http.SameSiteLaxMode, MaxAge: -1,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -417,6 +538,8 @@ type loginLimiter struct {
 	mu      sync.Mutex
 	entries map[string]*limitEntry
 	now     func() time.Time
+	max     int
+	window  time.Duration
 }
 
 type limitEntry struct {
@@ -425,7 +548,14 @@ type limitEntry struct {
 }
 
 func newLoginLimiter() *loginLimiter {
-	return &loginLimiter{entries: map[string]*limitEntry{}, now: time.Now}
+	return newFailureLimiter(loginMaxFailures, loginWindow)
+}
+
+func newFailureLimiter(max int, window time.Duration) *loginLimiter {
+	return &loginLimiter{
+		entries: map[string]*limitEntry{}, now: time.Now,
+		max: max, window: window,
+	}
 }
 
 // allow reports whether another attempt may run. It deliberately does not
@@ -436,7 +566,7 @@ func (l *loginLimiter) allow(ip string) bool {
 	now := l.now()
 	l.pruneLocked(now)
 	e := l.entries[ip]
-	return e == nil || e.count < loginMaxFailures
+	return e == nil || e.count < l.max
 }
 
 func (l *loginLimiter) fail(ip string) {
@@ -446,7 +576,7 @@ func (l *loginLimiter) fail(ip string) {
 	l.pruneLocked(now)
 	e := l.entries[ip]
 	if e == nil {
-		l.entries[ip] = &limitEntry{count: 1, reset: now.Add(loginWindow)}
+		l.entries[ip] = &limitEntry{count: 1, reset: now.Add(l.window)}
 		return
 	}
 	e.count++
