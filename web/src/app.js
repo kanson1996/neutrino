@@ -3,6 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { messageSignature } from "./message-signature.js";
+import { nextReconnectDelay } from "./reconnect.js";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 
@@ -192,10 +193,16 @@ function cleanup() {
   S.pollBusy = false;
   S.session = null;
   if (S.terminal) {
-    try { S.terminal.ws && S.terminal.ws.close(); } catch (_) {}
-    try { S.terminal.ro && S.terminal.ro.disconnect(); } catch (_) {}
-    try { S.terminal.term && S.terminal.term.dispose(); } catch (_) {}
+    // Null out first so a late onclose from the old socket cannot schedule a
+    // reconnect for a page the user already left.
+    const t = S.terminal;
     S.terminal = null;
+    t.closed = true;
+    if (t.timer) clearTimeout(t.timer);
+    if (t.resize) window.removeEventListener("resize", t.resize);
+    try { t.ws && t.ws.close(); } catch (_) {}
+    try { t.ro && t.ro.disconnect(); } catch (_) {}
+    try { t.term && t.term.dispose(); } catch (_) {}
   }
   document.querySelectorAll(".sheet-backdrop").forEach((n) => n.remove());
 }
@@ -527,6 +534,9 @@ function startPolling() {
 }
 
 async function refreshSession() {
+  // Background tabs and locked phones pause polling; the interval keeps
+  // running and onPageVisible() refreshes immediately when the page returns.
+  if (document.visibilityState === "hidden") return;
   if (!S.session || S.pollBusy) return;
   const current = S.session;
   const onPage = location.hash.includes(`/s/${encodeURIComponent(current.nodeId)}/${encodeURIComponent(current.id)}`);
@@ -638,41 +648,114 @@ function initTerminal() {
   term.open(host);
   fit.fit();
   const wsURL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/terminal?node=${encodeURIComponent(S.session.nodeId)}&session=${encodeURIComponent(S.session.id)}`;
-  const ws = new WebSocket(wsURL);
-  ws.onopen = () => {
-    ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-    term.focus();
-  };
-  ws.onmessage = (ev) => {
-    let env;
-    try { env = JSON.parse(ev.data); } catch (_) { return; }
-    if (env.type === "terminal_data") term.write(b64decode(env.payload));
-    else if (env.type === "terminal_error") term.write(`\r\n\x1b[31m[terminal] ${env.error}\x1b[0m\r\n`);
-    else if (env.type === "terminal_closed") term.write("\r\n\x1b[90m[terminal closed]\x1b[0m\r\n");
-  };
-  ws.onclose = () => {
-    try { term.write("\r\n\x1b[90m[disconnected]\x1b[0m\r\n"); } catch (_) {}
+  const state = {
+    term, fit, ro: null, resize: null, ws: null,
+    url: wsURL, attempt: 0, generation: 0, timer: null,
+    everConnected: false, closed: false,
   };
   term.onData((data) => {
-    if (ws.readyState !== WebSocket.OPEN) return;
+    const ws = state.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const bytes = new TextEncoder().encode(data);
     ws.send(JSON.stringify({ type: "input", payload: b64encode(bytes) }));
   });
   const resize = () => {
+    if (S.terminal !== state) return;
     try { fit.fit(); } catch (_) {}
-    if (ws.readyState === WebSocket.OPEN) {
+    const ws = state.ws;
+    if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     }
   };
+  state.resize = resize;
   const ro = new ResizeObserver(() => {
     const panel = document.getElementById("terminal-panel");
     if (!panel || panel.classList.contains("hidden")) return;
     resize();
   });
   ro.observe(host);
-  S.terminal = { term, fit, ws, ro };
+  state.ro = ro;
+  S.terminal = state;
+  // Kept on state so cleanup() can remove it: re-entering a session must not
+  // keep stacking window resize handlers.
   window.addEventListener("resize", resize);
+  openTerminalSocket(state);
   setTimeout(resize, 120);
+}
+
+// openTerminalSocket owns one WebSocket at a time and reconnects with backoff
+// until the session ends (terminal_closed) or the page is left (cleanup).
+function openTerminalSocket(state) {
+  if (!state || S.terminal !== state || state.closed) return;
+  if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+  const current = state.ws;
+  if (current && (current.readyState === WebSocket.CONNECTING || current.readyState === WebSocket.OPEN)) return;
+
+  const gen = ++state.generation;
+  const ws = new WebSocket(state.url);
+  state.ws = ws;
+  ws.onopen = () => {
+    if (S.terminal !== state || state.closed || gen !== state.generation) {
+      try { ws.close(); } catch (_) {}
+      return;
+    }
+    state.attempt = 0;
+    try { state.fit.fit(); } catch (_) {}
+    // tmux attach repaints the current screen, so only announce reconnects.
+    if (state.everConnected) state.term.write("\r\n\x1b[90m[reconnected]\x1b[0m\r\n");
+    state.everConnected = true;
+    ws.send(JSON.stringify({ type: "resize", cols: state.term.cols, rows: state.term.rows }));
+    try { state.term.focus(); } catch (_) {}
+  };
+  ws.onmessage = (ev) => {
+    if (S.terminal !== state || gen !== state.generation) return;
+    let env;
+    try { env = JSON.parse(ev.data); } catch (_) { return; }
+    if (env.type === "terminal_data") state.term.write(b64decode(env.payload));
+    else if (env.type === "terminal_error") state.term.write(`\r\n\x1b[31m[terminal] ${env.error}\x1b[0m\r\n`);
+    else if (env.type === "terminal_closed") {
+      state.closed = true;
+      state.term.write("\r\n\x1b[90m[terminal closed]\x1b[0m\r\n");
+    }
+  };
+  ws.onclose = () => {
+    // Old sockets and late events after cleanup must never schedule a retry.
+    if (S.terminal !== state || gen !== state.generation || state.closed) return;
+    const delay = nextReconnectDelay(state.attempt);
+    state.attempt++;
+    const secs = Math.max(1, Math.round(delay / 1000));
+    state.term.write(`\r\n\x1b[90m[disconnected — reconnecting in ${secs}s…]\x1b[0m\r\n`);
+    // Do not reconnect while the page is hidden (locked phone / background
+    // tab); onPageVisible() retries immediately with a fresh backoff.
+    if (document.visibilityState === "hidden") return;
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      openTerminalSocket(state);
+    }, delay);
+  };
+}
+
+function onPageHidden() {
+  // A phone that locks mid-backoff would otherwise keep waking up to retry.
+  const t = S.terminal;
+  if (t && t.timer) {
+    clearTimeout(t.timer);
+    t.timer = null;
+  }
+}
+
+function onPageVisible() {
+  const t = S.terminal;
+  if (t && !t.closed) {
+    if (t.timer) { clearTimeout(t.timer); t.timer = null; }
+    const live = t.ws && (t.ws.readyState === WebSocket.CONNECTING || t.ws.readyState === WebSocket.OPEN);
+    if (!live) {
+      // Resume at the first backoff step instead of the last one.
+      t.attempt = 0;
+      openTerminalSocket(t);
+    }
+  }
+  if (S.me) refreshSession().catch(() => {});
 }
 
 function toggleTerminal() {
@@ -689,7 +772,7 @@ function toggleTerminal() {
       if (!term) return;
       try { term.fit.fit(); } catch (_) {}
       try {
-        if (term.ws.readyState === WebSocket.OPEN) {
+        if (term.ws && term.ws.readyState === WebSocket.OPEN) {
           term.ws.send(JSON.stringify({ type: "resize", cols: term.term.cols, rows: term.term.rows }));
         }
       } catch (_) {}
@@ -1223,6 +1306,17 @@ document.addEventListener("submit", (e) => {
 
 window.addEventListener("hashchange", () => {
   if (S.me) route();
+});
+
+// Registered once at startup: pages that become visible again (phone unlock,
+// PWA restored from the background) refresh immediately instead of waiting
+// for the next poll or reconnect timer.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") onPageHidden();
+  else onPageVisible();
+});
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) onPageVisible();
 });
 
 boot();

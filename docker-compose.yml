@@ -1,0 +1,46 @@
+services:
+  hub:
+    build: .
+    image: neutrino:local
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      NEUTRINO_LISTEN: "0.0.0.0:8787"
+      # The URL phones and nodes use. Set it to https://your.domain when a
+      # reverse proxy (or the Caddy profile below) terminates TLS. When empty
+      # on the first start, the entrypoint warns and falls back to 127.0.0.1.
+      NEUTRINO_PUBLIC_URL: "${NEUTRINO_PUBLIC_URL:-}"
+      # Only needed on the first start, when hub.json does not exist yet.
+      NEUTRINO_ADMIN_PASSWORD: "${NEUTRINO_ADMIN_PASSWORD:-}"
+    volumes:
+      # A named volume inherits /data's owner (uid 10001) from the image on
+      # first creation. With a bind mount, chown it to 10001 yourself.
+      - neutrino-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Optional TLS termination: docker compose --profile tls up -d
+  # Edit docker/Caddyfile and set NEUTRINO_PUBLIC_URL=https://your.domain.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on:
+      - hub
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  neutrino-data:
+  caddy-data:
+  caddy-config:

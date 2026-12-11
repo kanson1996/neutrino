@@ -5,7 +5,7 @@ neutrino 的运行时只有 **一个静态编译的 `neu` 二进制**。没有 N
 - Go module：`neutrino`
 - Go 版本：`go 1.26.12`
 - 构建开关：`CGO_ENABLED=0`、`-trimpath -ldflags "-s -w"`
-- 构建期前端：Node 20+ + npm（仅打包 PWA，产物 embed 进二进制）
+- 构建期前端：Node 22+ + npm（仅打包 PWA，产物 embed 进二进制）
 
 ## Go 直接依赖
 

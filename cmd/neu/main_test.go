@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -79,5 +80,97 @@ func TestHubPasswdRotatesCookieSecret(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login with new password = %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestResolveBuildInfo(t *testing.T) {
+	buildInfo := func(version, revision string) *debug.BuildInfo {
+		bi := &debug.BuildInfo{Main: debug.Module{Version: version}}
+		if revision != "" {
+			bi.Settings = append(bi.Settings, debug.BuildSetting{Key: "vcs.revision", Value: revision})
+		}
+		return bi
+	}
+	tests := []struct {
+		name       string
+		ldVersion  string
+		ldCommit   string
+		bi         *debug.BuildInfo
+		wantVer    string
+		wantCommit string
+	}{
+		{
+			name:       "ldflags win over build info",
+			ldVersion:  "v1.2.3",
+			ldCommit:   "abc1234",
+			bi:         buildInfo("v9.9.9", "0123456789abcdef0123456789abcdef01234567"),
+			wantVer:    "v1.2.3",
+			wantCommit: "abc1234",
+		},
+		{
+			name:       "go install version fills dev",
+			ldVersion:  "dev",
+			bi:         buildInfo("v0.2.0", ""),
+			wantVer:    "v0.2.0",
+			wantCommit: "",
+		},
+		{
+			name:       "empty ld version falls back",
+			ldVersion:  "",
+			bi:         buildInfo("v0.2.0", ""),
+			wantVer:    "v0.2.0",
+			wantCommit: "",
+		},
+		{
+			name:       "devel is not a release version",
+			ldVersion:  "dev",
+			bi:         buildInfo("(devel)", ""),
+			wantVer:    "dev",
+			wantCommit: "",
+		},
+		{
+			name:       "empty build info version keeps dev",
+			ldVersion:  "dev",
+			bi:         buildInfo("", ""),
+			wantVer:    "dev",
+			wantCommit: "",
+		},
+		{
+			name:       "vcs revision fills a missing commit",
+			ldVersion:  "v1.2.3",
+			bi:         buildInfo("v9.9.9", "0123456789abcdef"),
+			wantVer:    "v1.2.3",
+			wantCommit: "0123456",
+		},
+		{
+			name:       "short vcs revision is kept as is",
+			ldVersion:  "v1.2.3",
+			bi:         buildInfo("v9.9.9", "abc"),
+			wantVer:    "v1.2.3",
+			wantCommit: "abc",
+		},
+		{
+			name:       "nil build info keeps defaults",
+			ldVersion:  "dev",
+			bi:         nil,
+			wantVer:    "dev",
+			wantCommit: "",
+		},
+		{
+			name:       "empty everything normalizes to dev",
+			ldVersion:  "",
+			bi:         nil,
+			wantVer:    "dev",
+			wantCommit: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotVer, gotCommit := resolveBuildInfo(tt.ldVersion, tt.ldCommit, tt.bi)
+			if gotVer != tt.wantVer || gotCommit != tt.wantCommit {
+				t.Fatalf("resolveBuildInfo(%q, %q) = (%q, %q), want (%q, %q)",
+					tt.ldVersion, tt.ldCommit, gotVer, gotCommit, tt.wantVer, tt.wantCommit)
+			}
+		})
 	}
 }

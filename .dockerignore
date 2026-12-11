@@ -1,0 +1,10 @@
+# Keep the context small. Do not exclude internal/web/dist: the Go stage needs
+# it for go:embed, and the Dockerfile replaces it with the node-stage build.
+.git
+.github
+node_modules
+bin
+dist
+*.log
+.DS_Store
+coverage.out

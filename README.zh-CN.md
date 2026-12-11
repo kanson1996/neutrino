@@ -99,7 +99,9 @@ sha256sum -c checksums.txt --ignore-missing   # macOS 用 shasum -a 256 -c check
 
 ## 快速开始（本机）
 
-依赖：Go 1.26.12+、Node 20+（仅构建前端）、tmux、Claude Code CLI。
+依赖：Go 1.26.12+、Node 22+（仅构建前端）、tmux、Claude Code CLI。
+
+> 想用容器运行 hub，见[方式 D：Docker Compose](#方式-ddocker-compose仅-hub)。
 
 ```bash
 make build                  # npm ci + esbuild + go build -> bin/neu（仅本机架构）
@@ -162,6 +164,20 @@ hub 在反向代理后面时，把反代地址加进 `hub.json` 的 `trusted_pro
 ### 方式 C：只在内网 / Tailscale
 
 把 `--listen` 绑到内网地址或 `127.0.0.1`，用 Tailscale Serve / 公司 VPN 访问。Web Push 需要安全上下文；Tailscale 的 HTTPS 域名可用。
+
+### 方式 D：Docker Compose（仅 hub）
+
+```bash
+NEUTRINO_ADMIN_PASSWORD='change-me-now' \
+NEUTRINO_PUBLIC_URL='https://hub.example.com' \
+docker compose up -d
+```
+
+镜像只运行 hub。node 不放进容器：它需要宿主机的 tmux、Claude Code CLI 和 `$HOME`，所以在每台 node 机器上安装 `neu` 二进制并运行 `neu node serve`。
+
+`NEUTRINO_ADMIN_PASSWORD`（至少 8 位）只在首次启动、`/data/config/hub.json` 不存在时使用；之后复用 `neutrino-data` 卷里的配置。容器内监听 `0.0.0.0:8787`，自动推导的 public URL 会是 `127.0.0.1`，其他设备访问不到，所以 `NEUTRINO_PUBLIC_URL` 必须填浏览器和 node 实际使用的地址。命名卷首次创建会继承镜像内 `/data` 的属主（uid 10001）；如果用 bind mount，需要先自行 `chown`。
+
+TLS 有两种方式：设置 `NEUTRINO_PUBLIC_URL=https://你的域名`、改好 `docker/Caddyfile`，用 `docker compose --profile tls up -d` 启用可选的 Caddy 服务；或者把 hub 放在现有反向代理后面。
 
 ### 机器接入脚本
 
@@ -337,6 +353,7 @@ scripts/                  构建与图标脚本
 - 单用户；多用户/团队版未实现（每人一套实例即可）。
 - 会话列表和历史来自原生 transcript；不是 neutrino 启动、也不在 tmux 里的交互式会话，只能读取和收通知，不能远程接管。
 - 聊天刷新是 2 秒轮询，不是完整的事件推送；终端是实时 WebSocket。
+- PWA 可以安装，但不是离线应用：界面需要 hub 在线。Service Worker 只处理推送通知，不缓存页面。
 - 日报定时生成、`claude agents` 后台会话纳管尚未实现。
 - 结构化审计、设备管理页、产物预览尚未实现。
 - `install.sh` 默认下载 hub 当前平台二进制；跨架构请用 `make dist` 并提供对应文件。

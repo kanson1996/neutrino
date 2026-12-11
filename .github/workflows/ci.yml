@@ -23,7 +23,19 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Check embedded web assets are up to date
+        run: git diff --exit-code -- internal/web/dist
+      - run: npm run test:web
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race -count=1 ./...
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t neutrino:ci .
+      - name: Check the image entrypoint
+        run: docker run --rm --entrypoint neu neutrino:ci version
