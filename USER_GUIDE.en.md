@@ -183,6 +183,7 @@ When drafting, only the fact list is fed in, and the model is instructed not to 
 - Do not share the hub password with others; everyone uses their own instance.
 - Back up the hub data directory (`~/.local/share/neutrino/`) regularly.
 - When not in use, you can log out under "Me", or simply stop the hub.
+- If you suspect the password leaked, run `neu hub passwd`: it changes the password and rotates the cookie secret; after the hub restarts, old logins on every device are invalidated.
 
 ## 9. FAQ
 

@@ -27,7 +27,7 @@ Include in your report: affected version / commit, platform, reproduction steps,
 
 - Always use HTTPS: built-in autocert, or behind Caddy / Nginx; Web Push also requires a secure context.
 - When behind a reverse proxy, configure its address in `trusted_proxies`; otherwise login rate limiting only sees the proxy IP. Never treat `X-Forwarded-For` from an arbitrary peer as the client IP.
-- Use a strong password (`neu hub passwd` can change it) and don't reuse passwords from other sites.
+- Use a strong password (`neu hub passwd` can change it) and don't reuse passwords from other sites. Changing it also rotates the cookie secret; after restarting `neu hub serve`, every logged-in device is signed out.
 - Prefer exposing it only behind Tailscale / an internal network / a company VPN; don't expose `0.0.0.0:8787` directly to the public internet.
 - Tighten accessible directories with `node join --roots`; don't open all of `$HOME` by default.
 - On a shared server, one Unix account and one node per person; sharing a login means no session isolation.

@@ -3,7 +3,7 @@
 neutrino 的运行时只有 **一个静态编译的 `neu` 二进制**。没有 Node、Python、JVM、Docker、数据库服务或外部 CDN 依赖。
 
 - Go module：`neutrino`
-- Go 版本：`go 1.24.0`
+- Go 版本：`go 1.26.12`
 - 构建开关：`CGO_ENABLED=0`、`-trimpath -ldflags "-s -w"`
 - 构建期前端：Node 20+ + npm（仅打包 PWA，产物 embed 进二进制）
 
@@ -17,7 +17,7 @@ neutrino 的运行时只有 **一个静态编译的 `neu` 二进制**。没有 N
 | `github.com/creack/pty` | v1.1.24 | `tmux attach` 的 PTY 终端流 | MIT |
 | `go.etcd.io/bbolt` | v1.4.3 | hub 单文件 KV 元数据（无 CGO） | MIT |
 | `github.com/SherClockHolmes/webpush-go` | v1.4.0 | Web Push + VAPID | MIT |
-| `golang.org/x/crypto` | v0.41.0 | Argon2id、ACME autocert | BSD-3-Clause |
+| `golang.org/x/crypto` | v0.60.0 | Argon2id、ACME autocert | BSD-3-Clause |
 
 Go 的 HTTP、TLS、JSON、embed、crypto/rand 等均来自标准库，不额外引入 Web 框架。
 
@@ -26,9 +26,11 @@ Go 的 HTTP、TLS、JSON、embed、crypto/rand 等均来自标准库，不额外
 | 模块 | 版本 | 来源 | 许可证 |
 | --- | --- | --- | --- |
 | `github.com/golang-jwt/jwt/v5` | v5.2.1 | webpush-go | MIT |
-| `golang.org/x/net` | v0.42.0 | x/crypto | BSD-3-Clause |
-| `golang.org/x/sys` | v0.35.0 | bbolt / pty / x/crypto | BSD-3-Clause |
-| `golang.org/x/text` | v0.28.0 | x/net | BSD-3-Clause |
+| `golang.org/x/net` | v0.64.0 | x/crypto | BSD-3-Clause |
+| `golang.org/x/sys` | v0.50.0 | bbolt / pty / x/crypto | BSD-3-Clause |
+| `golang.org/x/text` | v0.44.0 | x/net | BSD-3-Clause |
+
+安全相关间接依赖：golang.org/x/net v0.64.0、golang.org/x/text v0.44.0（本次升级修复 govulncheck 报告的可达漏洞）。
 
 为什么没有 SQLite：当前数据只是 4 台机器/单用户的元数据，bbolt 足够；同时避免 CGO 和大型驱动依赖。需要 SQL 查询时可在未来替换，存储层已收敛在 `internal/store`。
 
@@ -55,7 +57,7 @@ Go 的 HTTP、TLS、JSON、embed、crypto/rand 等均来自标准库，不额外
 | Linux / macOS | Linux amd64/arm64、macOS arm64/amd64 | Windows 未测试 |
 | `tmux` | 3.x（Linux 服务器通常预装） | macOS 可用 `brew install tmux` |
 | Claude Code CLI | 支持 `--session-id`、`--resume`、hooks | `neu doctor` 会检查 |
-| Go | 1.24+ | 仅构建期 |
+| Go | 1.26.12+ | 仅构建期 |
 | Node.js | 20+ | 仅构建前端 |
 | 反向代理 | 可选 | 已有 Caddy/Nginx 时使用；也支持内置 autocert |
 

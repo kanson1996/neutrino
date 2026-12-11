@@ -54,6 +54,29 @@ func TestUUID(t *testing.T) {
 	}
 }
 
+func TestRandomPassword(t *testing.T) {
+	const alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+	seen := map[string]bool{}
+	for i := 0; i < 200; i++ {
+		pass := RandomPassword(16)
+		if len(pass) != 16 {
+			t.Fatalf("password length = %d, want 16", len(pass))
+		}
+		for _, c := range pass {
+			if !strings.ContainsRune(alphabet, c) {
+				t.Fatalf("password %q contains %q outside the alphabet", pass, c)
+			}
+		}
+		seen[pass] = true
+	}
+	if len(seen) < 199 {
+		t.Fatalf("generated only %d unique passwords out of 200", len(seen))
+	}
+	if got := RandomPassword(0); got != "" {
+		t.Fatalf("zero-length password = %q", got)
+	}
+}
+
 func TestTokens(t *testing.T) {
 	a, b := RandomToken(16), RandomToken(16)
 	if a == "" || a == b {

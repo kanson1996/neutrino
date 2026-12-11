@@ -183,6 +183,7 @@ neutrino 会扫描 `~/.claude/projects/**/*.jsonl`。只要会话是原生 Claud
 - 不要把 hub 密码发给别人；每个人用自己的实例。
 - 定期备份 hub 的数据目录（`~/.local/share/neutrino/`）。
 - 不用时可以在「我的」退出登录，或直接停掉 hub。
+- 怀疑密码泄露时运行 `neu hub passwd`：它会更新密码并轮换 cookie secret；重启 hub 后所有设备上的旧登录都会失效。
 
 ## 9. 常见问题
 

@@ -293,10 +293,15 @@ func hubPasswd(args []string) error {
 		return err
 	}
 	cfg.AdminHash = hash
+	// Changing the password must also invalidate cookies signed with the old
+	// secret. SaveHub writes atomically (tmp + rename). The running hub loads
+	// its config at startup, so restart `neu hub serve` to apply both changes.
+	cfg.CookieSecret = auth.RandomToken(32)
 	if err := config.SaveHub(*path, cfg); err != nil {
 		return err
 	}
 	fmt.Printf("password updated; new password: %s\n", pass)
+	fmt.Println("All existing sessions and logins will be signed out after the hub restarts.")
 	return nil
 }
 

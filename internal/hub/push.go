@@ -3,8 +3,10 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -68,6 +70,12 @@ func (p *Pusher) Notify(n protocol.Notification) {
 	subs, err := p.st.ListPushSubscriptions()
 	if err == nil {
 		for _, sub := range subs {
+			// Re-check at send time so subscriptions stored by an older build
+			// cannot turn the hub into an SSRF client.
+			if err := validatePushEndpoint(sub.Endpoint); err != nil {
+				log.Printf("web push: skipping invalid endpoint: %v", err)
+				continue
+			}
 			wpSub := &webpush.Subscription{
 				Endpoint: sub.Endpoint,
 				Keys:     webpush.Keys{Auth: sub.Auth, P256dh: sub.P256DH},
@@ -116,6 +124,40 @@ func (s *Server) handlePushKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"public_key": s.cfg.VAPIDPublicKey})
 }
 
+// validatePushEndpoint rejects non-HTTPS and internal addresses. Push
+// endpoints are supplied by the browser, but the hub still POSTs to them, so
+// an authenticated user (or a compromised account) must not be able to make
+// the hub reach loopback, private networks, or cloud metadata services.
+func validatePushEndpoint(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid endpoint URL")
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("push endpoint must use https")
+	}
+	if u.User != nil {
+		return fmt.Errorf("push endpoint must not contain credentials")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return fmt.Errorf("push endpoint has no host")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+			ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+			return fmt.Errorf("push endpoint must be a public address")
+		}
+		return nil
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return fmt.Errorf("push endpoint must be a public address")
+	}
+	return nil
+}
+
 func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Endpoint string `json:"endpoint"`
@@ -126,6 +168,10 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decodeJSON(r, &body); err != nil || body.Endpoint == "" || body.Keys.P256DH == "" || body.Keys.Auth == "" {
 		writeError(w, http.StatusBadRequest, "invalid subscription")
+		return
+	}
+	if err := validatePushEndpoint(body.Endpoint); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	sub := store.PushSubscription{

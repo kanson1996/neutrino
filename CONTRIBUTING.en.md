@@ -6,7 +6,7 @@ Thank you for helping make neutrino better. This is a self-hosted, single-user t
 
 ## Development environment
 
-- **Go 1.24+**: the version declared in `go.mod` is authoritative.
+- **Go 1.26.12+**: the version declared in `go.mod` is authoritative.
 - **Node 20+**: only needed to build the frontend (esbuild + `web/src`).
 - **tmux**: sessions and terminals run inside tmux; integration tests and `make smoke` depend on it.
 - **Claude Code CLI**: `claude` must be on `PATH`; automated tests use a fake claude and consume no model quota.

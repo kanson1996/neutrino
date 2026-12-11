@@ -27,7 +27,7 @@
 
 - 始终用 HTTPS：内置 autocert，或放在 Caddy / Nginx 后面；Web Push 也要求安全上下文。
 - 放在反向代理后面时，把反代地址配置到 `trusted_proxies`，否则登录限流只能看到反代 IP；不要把来自任意来源的 `X-Forwarded-For` 当作客户端 IP。
-- 用强密码（`neu hub passwd` 可改），不要复用其他站点的密码。
+- 用强密码（`neu hub passwd` 可改），不要复用其他站点的密码。改密会同时轮换 cookie secret；重启 `neu hub serve` 后，所有已登录设备立即退出。
 - 优先只放在 Tailscale / 内网 / 公司 VPN 后，不要直接把 `0.0.0.0:8787` 暴露到公网。
 - 用 `node join --roots` 收紧可访问目录，不要默认放开整个 `$HOME`。
 - 共享服务器上一人一个 Unix 账号、一个 node；共用登录就没有会话隔离。
