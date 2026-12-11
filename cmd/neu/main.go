@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -29,6 +30,12 @@ import (
 )
 
 func main() {
+	// `go install ...@v0.2.0` does not run the Makefile, so ldflags alone
+	// would leave every such binary reporting "dev". Resolve once at startup,
+	// before any hub/node/CLI code reads protocol.Version or protocol.Commit.
+	bi, _ := debug.ReadBuildInfo()
+	protocol.Version, protocol.Commit = resolveBuildInfo(protocol.Version, protocol.Commit, bi)
+
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
@@ -89,6 +96,38 @@ func versionLine() string {
 		line += " (" + protocol.Commit + ")"
 	}
 	return line + " " + runtime.GOOS + "/" + runtime.GOARCH
+}
+
+// resolveBuildInfo fills version metadata when the binary was built without
+// ldflags (notably `go install module/cmd/neu@v0.2.0`). Explicit ldflags win;
+// `go install` records the module version in Main.Version and `go build` from
+// a checkout records vcs.revision. "(devel)", empty and missing values keep
+// the current "dev" placeholder.
+func resolveBuildInfo(ldVersion, ldCommit string, bi *debug.BuildInfo) (string, string) {
+	version, commit := ldVersion, ldCommit
+	if bi != nil {
+		if version == "" || version == "dev" {
+			if v := bi.Main.Version; v != "" && v != "(devel)" {
+				version = v
+			}
+		}
+		if commit == "" {
+			for _, s := range bi.Settings {
+				if s.Key != "vcs.revision" || s.Value == "" {
+					continue
+				}
+				commit = s.Value
+				if len(commit) > 7 {
+					commit = commit[:7]
+				}
+				break
+			}
+		}
+	}
+	if version == "" {
+		version = "dev"
+	}
+	return version, commit
 }
 
 func updateCmd(args []string) error {

@@ -101,6 +101,8 @@ What you download is a single `neu` executable (hub, node, and CLI are the same 
 
 Dependencies: Go 1.26.12+, Node 20+ (only for building the frontend), tmux, Claude Code CLI.
 
+> To run the hub in a container instead, see [Option D: Docker Compose](#option-d-docker-compose-hub-only).
+
 ```bash
 make build                  # npm ci + esbuild + go build -> bin/neu (native architecture only)
 ./bin/neu hub init --listen 127.0.0.1:8787 --password 'change-me-now'
@@ -162,6 +164,20 @@ Only `X-Forwarded-For` from these peers is honored; leave the list empty when cl
 ### Option C: Internal network / Tailscale only
 
 Bind `--listen` to an internal address or `127.0.0.1`, and access it via Tailscale Serve / your company VPN. Web Push requires a secure context; Tailscale HTTPS domains work.
+
+### Option D: Docker Compose (hub only)
+
+```bash
+NEUTRINO_ADMIN_PASSWORD='change-me-now' \
+NEUTRINO_PUBLIC_URL='https://hub.example.com' \
+docker compose up -d
+```
+
+The image runs the hub only. Nodes are not containerized: they need the host's tmux, Claude Code CLI, and `$HOME`, so install the `neu` binary on each node machine and run `neu node serve` there.
+
+`NEUTRINO_ADMIN_PASSWORD` (at least 8 characters) is only used on the first start, when `/data/config/hub.json` does not exist yet; later starts reuse the config stored in the `neutrino-data` volume. `NEUTRINO_PUBLIC_URL` must be the URL browsers and nodes actually use — the container listens on `0.0.0.0:8787`, so the auto-derived URL would be `127.0.0.1` and unreachable from other devices. The named volume inherits `/data`'s owner (uid 10001) from the image on first creation; with a bind mount, `chown` it yourself.
+
+For TLS, set `NEUTRINO_PUBLIC_URL=https://your.domain`, edit `docker/Caddyfile`, and start the optional Caddy service with `docker compose --profile tls up -d`; otherwise keep the hub behind your existing reverse proxy.
 
 ### Machine join script
 
@@ -337,6 +353,7 @@ scripts/                  build and icon scripts
 - Single-user; multi-user/team editions are not implemented (one instance per person is enough).
 - The session list and history come from native transcripts; interactive sessions that were not started by neutrino and are not inside tmux can only be read and notified on, not taken over remotely.
 - Chat refresh polls every 2 seconds rather than pushing full events; the terminal is a live WebSocket.
+- The PWA is installable, but it is not an offline app: the UI needs the hub to be reachable. The service worker only handles push notifications and does not cache pages.
 - Scheduled daily reports and management of background `claude agents` sessions are not implemented yet.
 - Structured auditing, a device management page, and artifact previews are not implemented yet.
 - `install.sh` downloads the hub's current-platform binary by default; for cross-architecture installs, use `make dist` and provide the matching files.

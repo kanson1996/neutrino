@@ -2,11 +2,14 @@
   "name": "neutrino-web",
   "private": true,
   "license": "MIT",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "node scripts/build-web.mjs",
-    "test:web": "node --test web/test/message-signature.test.js"
+    "test:web": "node --test web/test/*.test.js"
   },
   "devDependencies": {
     "@xterm/addon-fit": "^0.10.0",

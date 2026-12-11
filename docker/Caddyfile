@@ -1,0 +1,5 @@
+# Optional TLS terminator for docker-compose (profile "tls").
+# Replace hub.example.com with your domain and point its DNS at this host.
+hub.example.com {
+    reverse_proxy hub:8787
+}
