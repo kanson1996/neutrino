@@ -99,7 +99,7 @@ sha256sum -c checksums.txt --ignore-missing   # macOS 用 shasum -a 256 -c check
 
 ## 快速开始（本机）
 
-依赖：Go 1.26.12+、Node 20+（仅构建前端）、tmux、Claude Code CLI。
+依赖：Go 1.26.12+、Node 22+（仅构建前端）、tmux、Claude Code CLI。
 
 > 想用容器运行 hub，见[方式 D：Docker Compose](#方式-ddocker-compose仅-hub)。
 
