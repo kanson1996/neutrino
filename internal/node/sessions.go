@@ -18,6 +18,7 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/kanson1996/neutrino/internal/config"
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 	"github.com/kanson1996/neutrino/internal/tmux"
 	"github.com/kanson1996/neutrino/internal/transcript"
@@ -37,6 +38,9 @@ type Manager struct {
 	transcripts *transcript.Cache
 	mu          sync.RWMutex
 	overlay     map[string]string
+
+	langMu sync.RWMutex
+	lang   string
 
 	// notify lets the manager surface prompt-readiness failures to the hub
 	// without importing Node (which owns the outbound queue).
@@ -104,10 +108,36 @@ func NewManager(cfg *config.NodeConfig) (*Manager, error) {
 		cfg: cfg, tmux: tmux.New(cfg.TmuxBin), state: st, data: data,
 		transcripts:        transcript.NewCache(8),
 		overlay:            map[string]string{},
+		lang:               i18n.EN,
 		promptReadyTimeout: tuiReadyTimeout,
 		resumeReadyTimeout: tuiReadyTimeout,
 		resumes:            map[string]*resumeLock{},
 	}, nil
+}
+
+// SetLang switches the language used for notifications, errors and default
+// session titles. It is called when the hub broadcasts a language change.
+func (m *Manager) SetLang(lang string) {
+	l := i18n.Normalize(lang)
+	if l == "" {
+		l = i18n.EN
+	}
+	m.langMu.Lock()
+	m.lang = l
+	m.langMu.Unlock()
+	if m.transcripts != nil {
+		m.transcripts.SetLang(l)
+	}
+}
+
+// Lang returns the node's current language ("en" by default).
+func (m *Manager) Lang() string {
+	m.langMu.RLock()
+	defer m.langMu.RUnlock()
+	if m.lang == "" {
+		return i18n.EN
+	}
+	return m.lang
 }
 
 // SetNotifier wires notifications (e.g. "terminal not ready") into the node's
@@ -120,18 +150,19 @@ func (m *Manager) notifyPromptNotReady(id string, st sessionState, err error) {
 	if m.notify == nil {
 		return
 	}
+	lang := m.Lang()
 	title := st.Title
 	if title == "" {
 		title = id
 	}
-	body := fmt.Sprintf("会话「%s」的初始消息未发送：%v", title, err)
+	body := i18n.T(lang, "node.session.prompt_not_sent", title, err)
 	m.notify(&protocol.Notification{
 		ID:        fmt.Sprintf("%d-%s", protocol.NowMillis(), newUUID()[:8]),
 		NodeID:    m.cfg.NodeID,
 		NodeName:  m.cfg.Name,
 		SessionID: id,
 		Kind:      "warning",
-		Title:     "终端未就绪",
+		Title:     i18n.T(lang, "node.session.terminal_not_ready_title"),
 		Body:      body,
 		CreatedAt: protocol.NowMillis(),
 	})
@@ -145,7 +176,7 @@ func (m *Manager) Close() error {
 }
 
 func (m *Manager) List() ([]protocol.SessionInfo, error) {
-	metas, err := transcript.ScanSessions(m.cfg.ClaudeDir)
+	metas, err := transcript.ScanSessionsLang(m.cfg.ClaudeDir, m.Lang())
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +277,7 @@ func (m *Manager) Create(p protocol.CreateSessionParams) (protocol.SessionInfo, 
 		title = firstLine(p.Prompt)
 	}
 	if title == "" {
-		title = "新会话"
+		title = i18n.T(m.Lang(), "node.session.new_title")
 	}
 	id := authUUID()
 	args := []string{"--session-id", id, "-n", title}
@@ -289,7 +320,9 @@ func (m *Manager) Create(p protocol.CreateSessionParams) (protocol.SessionInfo, 
 	return m.infoFromState(st), nil
 }
 
-var errTerminalNotReady = errors.New("终端未就绪：请在终端处理信任对话框，或等待 Claude 启动完成后重试")
+func (m *Manager) terminalNotReadyError() error {
+	return errors.New(i18n.T(m.Lang(), "node.session.terminal_not_ready"))
+}
 
 // waitPromptReady waits until Claude's TUI can accept the initial prompt.
 // Startup dialogs (notably the folder-trust prompt) must never receive it:
@@ -307,7 +340,7 @@ func (m *Manager) waitPromptReady(id string, timeout time.Duration) error {
 	waiting := false
 	for time.Now().Before(deadline) {
 		if !m.tmux.HasSession(st.Tmux) {
-			return errors.New("Claude 启动后立即退出，无法发送初始消息")
+			return errors.New(i18n.T(m.Lang(), "node.session.exited_immediately"))
 		}
 		text, err := m.tmux.Capture(st.Tmux, false, 60)
 		if err == nil {
@@ -326,7 +359,7 @@ func (m *Manager) waitPromptReady(id string, timeout time.Duration) error {
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	return errTerminalNotReady
+	return m.terminalNotReadyError()
 }
 
 // startupDialogMarkers is the table used to recognize a blocking startup dialog.
@@ -395,11 +428,11 @@ func (m *Manager) Resume(id string) (protocol.SessionInfo, error) {
 	// instead of a session that dies a second later.
 	path, err := transcript.FindByID(m.cfg.ClaudeDir, id)
 	if err != nil {
-		return protocol.SessionInfo{}, fmt.Errorf("会话 %s 没有对话记录，无法继续（可能上次启动时就退出了）", id)
+		return protocol.SessionInfo{}, fmt.Errorf("%s", i18n.T(m.Lang(), "node.session.no_transcript", id))
 	}
 	// Claude cannot --resume an <id>.orphaned-*.jsonl file, but that is just
 	// the transcript of an ended session under another name. Put it back under
-	// the canonical name so "继续" really continues the conversation. A small
+	// the canonical name so a resume really continues the conversation. A small
 	// metadata-only <id>.jsonl (last-prompt/custom-title) may sit in its place
 	// after Claude shut down; keep it as a backup and restore the real file.
 	canonical := filepath.Join(filepath.Dir(path), id+".jsonl")
@@ -411,16 +444,16 @@ func (m *Manager) Resume(id string) (protocol.SessionInfo, error) {
 				backup := filepath.Join(filepath.Dir(canonical),
 					id+".meta-"+strconv.FormatInt(time.Now().UnixMilli(), 10)+".bak")
 				if err := os.Rename(canonical, backup); err != nil {
-					return protocol.SessionInfo{}, fmt.Errorf("无法恢复会话记录 %s: %w", filepath.Base(path), err)
+					return protocol.SessionInfo{}, fmt.Errorf("%s", i18n.T(m.Lang(), "node.session.restore_failed", filepath.Base(path), err))
 				}
 				if err := os.Rename(path, canonical); err != nil {
 					_ = os.Rename(backup, canonical)
-					return protocol.SessionInfo{}, fmt.Errorf("无法恢复会话记录 %s: %w", filepath.Base(path), err)
+					return protocol.SessionInfo{}, fmt.Errorf("%s", i18n.T(m.Lang(), "node.session.restore_failed", filepath.Base(path), err))
 				}
 				path = canonical
 			}
 		} else if err := os.Rename(path, canonical); err != nil {
-			return protocol.SessionInfo{}, fmt.Errorf("无法恢复会话记录 %s: %w", filepath.Base(path), err)
+			return protocol.SessionInfo{}, fmt.Errorf("%s", i18n.T(m.Lang(), "node.session.restore_failed", filepath.Base(path), err))
 		} else {
 			path = canonical
 		}
@@ -430,14 +463,14 @@ func (m *Manager) Resume(id string) (protocol.SessionInfo, error) {
 		cwd, title = st.Cwd, st.Title
 	}
 	if cwd == "" {
-		sess, err := transcript.ParseFile(path)
+		sess, err := transcript.ParseFileLang(path, m.Lang())
 		if err != nil {
 			return protocol.SessionInfo{}, err
 		}
 		cwd, title = sess.Meta.Cwd, sess.Meta.Title
 	}
 	if title == "" {
-		title = "恢复的会话"
+		title = i18n.T(m.Lang(), "node.session.resumed_title")
 	}
 	if _, err := config.EnsureWithinRoots(cwd, m.cfg.AllowedRoots); err != nil {
 		return protocol.SessionInfo{}, err
@@ -478,7 +511,7 @@ func (m *Manager) waitResumeStarted(id, name string, timeout time.Duration) erro
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if !m.tmux.HasSession(name) {
-			return errors.New("Claude 启动后立即退出，无法恢复该会话")
+			return errors.New(i18n.T(m.Lang(), "node.session.exited_immediately_resume"))
 		}
 		text, err := m.tmux.Capture(name, false, 80)
 		if err == nil {
@@ -493,7 +526,7 @@ func (m *Manager) waitResumeStarted(id, name string, timeout time.Duration) erro
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return errTerminalNotReady
+	return m.terminalNotReadyError()
 }
 
 // watchStartupDialog flips the session back to running once the user has
@@ -706,7 +739,7 @@ func (m *Manager) LastAssistantText(id string) string {
 }
 
 func (m *Manager) mustScan() []transcript.SessionMeta {
-	metas, _ := transcript.ScanSessions(m.cfg.ClaudeDir)
+	metas, _ := transcript.ScanSessionsLang(m.cfg.ClaudeDir, m.Lang())
 	return metas
 }
 
@@ -800,7 +833,7 @@ func (m *Manager) createTmux(id, cwd, command string) (string, error) {
 		}
 		return name, nil
 	}
-	return "", fmt.Errorf("tmux 会话名冲突，无法为会话 %s 创建终端", id)
+	return "", fmt.Errorf("%s", i18n.T(m.Lang(), "node.session.tmux_conflict", id))
 }
 
 func tmuxName(id string) string {

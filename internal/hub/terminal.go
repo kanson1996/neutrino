@@ -10,6 +10,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/kanson1996/neutrino/internal/auth"
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
@@ -97,26 +98,27 @@ func (r *streamRegistry) handleFromNode(nodeID string, env *protocol.Envelope) {
 }
 
 func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
+	lang := s.requestLang(r)
 	if _, ok := s.currentUser(r); !ok {
-		http.Error(w, "login required", http.StatusUnauthorized)
+		http.Error(w, i18n.T(lang, "hub.err.login_required"), http.StatusUnauthorized)
 		return
 	}
 	if !s.sameOrigin(r) {
-		http.Error(w, "origin not allowed", http.StatusForbidden)
+		http.Error(w, i18n.T(lang, "hub.err.origin_not_allowed"), http.StatusForbidden)
 		return
 	}
 	nodeID := r.URL.Query().Get("node")
 	sessionID := r.URL.Query().Get("session")
 	if nodeID == "" || sessionID == "" {
-		http.Error(w, "node and session are required", http.StatusBadRequest)
+		http.Error(w, i18n.T(lang, "hub.err.node_and_session_required"), http.StatusBadRequest)
 		return
 	}
 	if _, err := s.st.GetNode(nodeID); err != nil {
-		http.Error(w, "node not found", http.StatusNotFound)
+		http.Error(w, i18n.T(lang, "hub.err.node_not_found"), http.StatusNotFound)
 		return
 	}
 	if !s.reg.Online(nodeID) {
-		http.Error(w, "node is offline", http.StatusConflict)
+		http.Error(w, i18n.T(lang, "hub.err.node_is_offline"), http.StatusConflict)
 		return
 	}
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -137,7 +139,7 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		Type: "terminal_open", Stream: streamID, SessionID: sessionID, Cols: 100, Rows: 30,
 	}); err != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = cs.write(ctx, &protocol.Envelope{Type: "terminal_error", Stream: streamID, Error: err.Error()})
+		_ = cs.write(ctx, &protocol.Envelope{Type: "terminal_error", Stream: streamID, Error: nodeError(lang, err)})
 		cancel()
 		return
 	}

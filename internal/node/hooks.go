@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kanson1996/neutrino/internal/config"
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
@@ -29,12 +30,6 @@ var hookEvents = []string{
 
 const hookMarker = "neutrino-hook-v1"
 
-const (
-	bodyPermission = "Claude 需要你确认一个操作"
-	bodyIdle       = "Claude 在等你"
-	bodyDone       = "本轮已完成，可以继续安排下一步"
-)
-
 func (m *Manager) HandleHook(h HookInput) *protocol.Notification {
 	sid := h.SessionID
 	if sid == "" && h.TranscriptPath != "" {
@@ -43,6 +38,7 @@ func (m *Manager) HandleHook(h HookInput) *protocol.Notification {
 	if sid == "" {
 		return nil
 	}
+	lang := m.Lang()
 	status := ""
 	kind := ""
 	title := ""
@@ -54,13 +50,13 @@ func (m *Manager) HandleHook(h HookInput) *protocol.Notification {
 		if looksLikePermission(h.Message) {
 			status = protocol.StatusWaiting
 			kind = "permission"
-			title = "需要你的确认"
-			body = bodyPermission
+			title = i18n.T(lang, "node.hook.permission_title")
+			body = i18n.T(lang, "node.hook.permission_body")
 		} else {
 			status = protocol.StatusIdle
 			kind = "idle"
-			title = "Claude 在等你"
-			body = bodyIdle
+			title = i18n.T(lang, "node.hook.idle_title")
+			body = i18n.T(lang, "node.hook.idle_body")
 		}
 		// Notification bodies pass through browser push services. Keep the
 		// default generic; only include Claude's message with an explicit
@@ -73,8 +69,8 @@ func (m *Manager) HandleHook(h HookInput) *protocol.Notification {
 	case "Stop":
 		status = protocol.StatusIdle
 		kind = "done"
-		title = "任务完成"
-		body = bodyDone
+		title = i18n.T(lang, "node.hook.done_title")
+		body = i18n.T(lang, "node.hook.done_body")
 		if m.cfg.NotifyIncludeSummary {
 			if summary := m.LastAssistantText(sid); summary != "" {
 				body = summary

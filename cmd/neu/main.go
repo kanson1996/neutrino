@@ -24,6 +24,7 @@ import (
 	"github.com/kanson1996/neutrino/internal/auth"
 	"github.com/kanson1996/neutrino/internal/config"
 	"github.com/kanson1996/neutrino/internal/hub"
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/node"
 	"github.com/kanson1996/neutrino/internal/protocol"
 	upd "github.com/kanson1996/neutrino/internal/update"
@@ -72,22 +73,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Print(`neutrino — Claude Code 的遥控器
-
-usage:
-  neu hub init     [--listen 127.0.0.1:8787] [--public-url URL] [--domain DOMAIN] [--trusted-proxies CIDRS] [--force]
-  neu hub serve    [--config PATH]
-  neu hub passwd   [--config PATH]
-  neu node join    --hub URL --code CODE [--name NAME] [--roots PATH,PATH]
-  neu node serve   [--config PATH]
-  neu hooks install|uninstall [--settings PATH] [--config PATH]
-  neu hook         [--config PATH]          (Claude Code 调用，不手动运行)
-  neu status       [--config PATH]
-  neu attach <id>  [--config PATH]
-  neu doctor       [--config PATH]
-  neu update       [--check] [--force] [--repo OWNER/NAME]
-  neu version
-`)
+	fmt.Print(i18n.T(i18n.FromEnv(), "cli.usage"))
 }
 
 func versionLine() string {
@@ -138,29 +124,31 @@ func updateCmd(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	lang := i18n.FromEnv()
 	client := upd.NewClient(*repo)
-	fmt.Println("当前版本:", versionLine())
+	client.Lang = lang
+	fmt.Println(i18n.T(lang, "cli.update.current"), versionLine())
 
 	if *check {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		st, err := client.Check(ctx, protocol.Version, protocol.Commit, runtime.GOOS, runtime.GOARCH)
 		if st.Latest != "" {
-			fmt.Println("最新版本:", upd.DisplayVersion(st.Latest), st.PublishedAt.Local().Format("2006-01-02"))
+			fmt.Println(i18n.T(lang, "cli.update.latest"), upd.DisplayVersion(st.Latest), st.PublishedAt.Local().Format("2006-01-02"))
 		}
 		if err != nil {
 			return err
 		}
 		switch {
 		case st.Available:
-			fmt.Printf("可升级：%s -> %s\n", upd.DisplayVersion(st.Current), st.Latest)
+			fmt.Printf(i18n.T(lang, "cli.update.available")+"\n", upd.DisplayVersion(st.Current), st.Latest)
 			if st.URL != "" {
-				fmt.Println("发布说明:", st.URL)
+				fmt.Println(i18n.T(lang, "cli.update.notes"), st.URL)
 			}
 		case st.Dev:
-			fmt.Println("这是开发构建（dev），不会自动覆盖；需要时用 --force")
+			fmt.Println(i18n.T(lang, "cli.update.dev"))
 		default:
-			fmt.Println("已经是最新版本")
+			fmt.Println(i18n.T(lang, "cli.update.up_to_date"))
 		}
 		return nil
 	}
@@ -169,13 +157,13 @@ func updateCmd(args []string) error {
 	defer cancel()
 	done, err := client.SelfUpdate(ctx, protocol.Version, protocol.Commit, *force)
 	if done.Latest != "" {
-		fmt.Println("最新版本:", upd.DisplayVersion(done.Latest))
+		fmt.Println(i18n.T(lang, "cli.update.latest"), upd.DisplayVersion(done.Latest))
 	}
 	if err != nil {
 		return err
 	}
-	fmt.Printf("已升级：%s -> %s（旧版本备份为 <exe>.old）\n", upd.DisplayVersion(done.Current), upd.DisplayVersion(done.Latest))
-	fmt.Println("重启服务后生效：systemctl --user restart neu-node，或重启 hub 进程")
+	fmt.Printf(i18n.T(lang, "cli.update.upgraded")+"\n", upd.DisplayVersion(done.Current), upd.DisplayVersion(done.Latest))
+	fmt.Println(i18n.T(lang, "cli.update.restart"))
 	return nil
 }
 
@@ -574,6 +562,7 @@ func statusCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	m.SetLang(i18n.FromEnv())
 	list, err := m.List()
 	if err != nil {
 		return err

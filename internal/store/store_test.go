@@ -208,3 +208,24 @@ func TestReportSettings(t *testing.T) {
 		t.Fatal("updated_at not set")
 	}
 }
+
+func TestLangSetting(t *testing.T) {
+	s := openTest(t)
+	lang, err := s.GetLang()
+	if err != nil || lang != "en" {
+		t.Fatalf("default lang = %q, %v", lang, err)
+	}
+	if err := s.SetLang("zh"); err != nil {
+		t.Fatal(err)
+	}
+	lang, err = s.GetLang()
+	if err != nil || lang != "zh" {
+		t.Fatalf("stored lang = %q, %v", lang, err)
+	}
+	if err := s.SetLang("en"); err != nil {
+		t.Fatal(err)
+	}
+	if lang, _ := s.GetLang(); lang != "en" {
+		t.Fatalf("lang after reset = %q", lang)
+	}
+}

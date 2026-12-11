@@ -9,11 +9,38 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/kanson1996/neutrino/internal/auth"
 	"github.com/kanson1996/neutrino/internal/config"
 	"github.com/kanson1996/neutrino/internal/hub"
+	"github.com/kanson1996/neutrino/internal/i18n"
 )
+
+func hasHan(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestVersionOutputHasNoChinese(t *testing.T) {
+	t.Setenv("NEUTRINO_LANG", "zh")
+	if out := versionLine(); hasHan(out) {
+		t.Fatalf("version output contains Chinese: %q", out)
+	}
+}
+
+func TestCLIUsageLanguage(t *testing.T) {
+	if out := i18n.T(i18n.EN, "cli.usage"); hasHan(out) {
+		t.Fatalf("English usage contains Chinese: %q", out)
+	}
+	if out := i18n.T(i18n.ZH, "cli.usage"); !hasHan(out) {
+		t.Fatalf("Chinese usage has no Chinese text: %q", out)
+	}
+}
 
 func TestHubPasswdRotatesCookieSecret(t *testing.T) {
 	dir := t.TempDir()

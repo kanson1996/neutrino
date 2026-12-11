@@ -293,6 +293,7 @@ func TestResumeWithoutTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.SetLang("zh")
 	t.Cleanup(func() { _ = m.Close() })
 	_, err = m.Resume("00000000-0000-4000-8000-000000000000")
 	if err == nil || !strings.Contains(err.Error(), "没有对话记录") {
@@ -578,6 +579,7 @@ func TestResumeReportsEarlyExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.SetLang("zh")
 	t.Cleanup(func() { _ = m.Close() })
 	defer func() { _ = exec.Command("tmux", "kill-server").Run() }()
 

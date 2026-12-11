@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 	"github.com/kanson1996/neutrino/internal/update"
 )
@@ -40,10 +41,10 @@ func (n *Node) Upgrade(p protocol.UpgradeParams) (protocol.UpgradeResult, error)
 func (n *Node) upgrade(want string) (protocol.UpgradeResult, error) {
 	want = strings.TrimSpace(want)
 	if want == "" {
-		return protocol.UpgradeResult{}, fmt.Errorf("升级目标版本为空")
+		return protocol.UpgradeResult{}, fmt.Errorf("%s", i18n.T(n.mgr.Lang(), "node.upgrade.empty_target"))
 	}
 	if !n.upgrading.CompareAndSwap(false, true) {
-		return protocol.UpgradeResult{}, fmt.Errorf("正在升级，请稍后再试")
+		return protocol.UpgradeResult{}, fmt.Errorf("%s", i18n.T(n.mgr.Lang(), "node.upgrade.in_progress"))
 	}
 	ok := false
 	defer func() {
@@ -60,13 +61,13 @@ func (n *Node) upgrade(want string) (protocol.UpgradeResult, error) {
 	url := strings.TrimRight(n.cfg.HubURL, "/") + "/download/neu?os=" + runtime.GOOS + "&arch=" + runtime.GOARCH
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if err := update.Download(ctx, nil, url, tmp, ""); err != nil {
+	if err := update.DownloadLang(ctx, nil, url, tmp, "", n.mgr.Lang()); err != nil {
 		_ = os.Remove(tmp)
-		return protocol.UpgradeResult{}, fmt.Errorf("下载新版本失败：%w", err)
+		return protocol.UpgradeResult{}, fmt.Errorf("%s", i18n.T(n.mgr.Lang(), "node.upgrade.download_failed", err))
 	}
-	if _, err := update.Install(tmp, want); err != nil {
+	if _, err := update.InstallLang(tmp, want, n.mgr.Lang()); err != nil {
 		_ = os.Remove(tmp)
-		return protocol.UpgradeResult{}, fmt.Errorf("安装新版本失败：%w", err)
+		return protocol.UpgradeResult{}, fmt.Errorf("%s", i18n.T(n.mgr.Lang(), "node.upgrade.install_failed", err))
 	}
 	ok = true
 	n.scheduleRestart()

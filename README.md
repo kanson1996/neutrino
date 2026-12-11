@@ -276,6 +276,8 @@ Default config locations (affected by `NEUTRINO_CONFIG_DIR` / `NEUTRINO_DATA_DIR
 
 The hub config holds the Argon2id admin hash, cookie secret, and VAPID keys; the node config holds the node token and hook token. File permissions are 0600.
 
+The server and notification language follows the language chosen in the Web UI (the most recent choice across devices wins). The CLI follows `NEUTRINO_LANG`, then `LC_ALL`/`LC_MESSAGES`/`LANG`; the default is English.
+
 ## Notifications
 
 - Web Push: enable under "Me → Push notifications"; iOS requires 16.4+ and the PWA added to the home screen.

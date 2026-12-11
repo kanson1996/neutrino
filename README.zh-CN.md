@@ -276,6 +276,8 @@ neu version
 
 hub 配置包含 Argon2id 管理员哈希、cookie secret、VAPID 密钥；node 配置包含 node token 和 hook token。文件权限 0600。
 
+服务端与通知语言跟随 Web UI 中选择的语言（多设备以最近一次选择为准）。CLI 语言依次读取 `NEUTRINO_LANG`、`LC_ALL`/`LC_MESSAGES`/`LANG`，默认英文。
+
 ## 通知
 
 - Web Push：在「我的 → 推送通知」启用；iOS 需 16.4+ 且把 PWA 添加到主屏幕。

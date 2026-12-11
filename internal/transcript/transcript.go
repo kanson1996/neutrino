@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
@@ -179,13 +180,18 @@ func statMillis(path string) int64 {
 }
 
 func ScanSessions(root string) ([]SessionMeta, error) {
+	return ScanSessionsLang(root, i18n.EN)
+}
+
+// ScanSessionsLang is ScanSessions with an explicit language for fallback titles.
+func ScanSessionsLang(root, lang string) ([]SessionMeta, error) {
 	var out []SessionMeta
 	index := map[string]int{}
 	err := filepath.WalkDir(ProjectsDir(root), func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
 		}
-		meta, err := ParseMetaFile(path)
+		meta, err := ParseMetaFileLang(path, lang)
 		if err != nil || meta.ID == "" {
 			return nil
 		}
@@ -227,6 +233,11 @@ func preferMeta(a, b SessionMeta) SessionMeta {
 // must stay fast even when Claude Code has written hundreds of megabytes of
 // tool output into a project's transcript.
 func ParseMetaFile(path string) (SessionMeta, error) {
+	return ParseMetaFileLang(path, i18n.EN)
+}
+
+// ParseMetaFileLang is ParseMetaFile with an explicit language for fallback titles.
+func ParseMetaFileLang(path, lang string) (SessionMeta, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return SessionMeta{}, err
@@ -257,7 +268,7 @@ func ParseMetaFile(path string) (SessionMeta, error) {
 		}
 	}
 	if meta.Title == "" {
-		meta.Title = "会话 " + shortID(meta.ID)
+		meta.Title = i18n.T(lang, "transcript.fallback_title", shortID(meta.ID))
 	}
 	return meta, nil
 }
@@ -333,6 +344,11 @@ func recordText(raw json.RawMessage) string {
 }
 
 func ParseFile(path string) (*Session, error) {
+	return ParseFileLang(path, i18n.EN)
+}
+
+// ParseFileLang is ParseFile with an explicit language for fallback titles.
+func ParseFileLang(path, lang string) (*Session, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -342,7 +358,7 @@ func ParseFile(path string) (*Session, error) {
 	if err != nil {
 		st = nil
 	}
-	s, _, _, err := parseAll(f, st, path)
+	s, _, _, err := parseAll(f, st, path, lang)
 	return s, err
 }
 
@@ -365,7 +381,7 @@ func newParseState(fallback time.Time) *parseState {
 	}
 }
 
-func parseAll(f *os.File, st os.FileInfo, path string) (*Session, *parseState, int64, error) {
+func parseAll(f *os.File, st os.FileInfo, path, lang string) (*Session, *parseState, int64, error) {
 	fallbackTime := time.Now()
 	if st != nil {
 		fallbackTime = st.ModTime()
@@ -388,7 +404,7 @@ func parseAll(f *os.File, st os.FileInfo, path string) (*Session, *parseState, i
 		// showing a truncated or frozen conversation.
 		return nil, nil, consumed, err
 	}
-	s.finalize(state)
+	s.finalize(state, lang)
 	return s, state, consumed, nil
 }
 
@@ -450,9 +466,9 @@ func (s *Session) applyLine(line []byte, state *parseState) {
 	s.Messages = append(s.Messages, msg)
 }
 
-func (s *Session) finalize(state *parseState) {
+func (s *Session) finalize(state *parseState, lang string) {
 	if s.Meta.Title == "" {
-		s.Meta.Title = "会话 " + shortID(s.Meta.ID)
+		s.Meta.Title = i18n.T(lang, "transcript.fallback_title", shortID(s.Meta.ID))
 		state.titleFallback = true
 	}
 	s.Meta.MessageCount = len(s.Messages)

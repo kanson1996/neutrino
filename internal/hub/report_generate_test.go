@@ -123,7 +123,7 @@ func TestGenerateReportWithNode(t *testing.T) {
 	login(t, ts, client)
 	nodeID, lastPrompt := fakeNode(t, ts, client, "test")
 
-	body := `{"date":"2026-12-05","node":"` + nodeID + `","template":"# 工作日报 · {{date}}\n\n## 今日概览\n- ","prompt":"突出风险"}`
+	body := `{"date":"2026-12-05","node":"` + nodeID + `","lang":"zh","template":"# 工作日报 · {{date}}\n\n## 今日概览\n- ","prompt":"突出风险"}`
 	resp, err := client.Post(ts.URL+"/api/reports/generate", "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)

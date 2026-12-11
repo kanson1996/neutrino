@@ -276,6 +276,8 @@ func (n *Node) runHub(ctx context.Context) error {
 			n.closeTerminal(env.Stream)
 		case "update":
 			n.handleUpdatePush(&env)
+		case "lang":
+			n.mgr.SetLang(env.Lang)
 		}
 	}
 }

@@ -87,7 +87,11 @@ const b64decode = (str) => {
 };
 
 async function api(path, opts = {}) {
-  const init = { credentials: "same-origin", headers: { Accept: "application/json" }, ...opts };
+  const init = {
+    credentials: "same-origin",
+    headers: { Accept: "application/json", "Accept-Language": locale() },
+    ...opts,
+  };
   if (init.body && typeof init.body !== "string") {
     init.headers = { ...init.headers, "Content-Type": "application/json" };
     init.body = JSON.stringify(init.body);
@@ -188,6 +192,9 @@ async function boot() {
     await loadSummary();
     await loadBadge();
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+    // Sync the stored server language with this device's choice so
+    // notifications and node-side copy follow the latest UI language.
+    await api("/api/settings/lang", { method: "PUT", body: { lang: getLang() } }).catch(() => {});
     await route();
   } catch (e) {
     if (!S.me) showLogin();
@@ -941,7 +948,7 @@ async function renderReports() {
   let settings = { template: "", prompt: "", node_id: "", model: "" };
   await Promise.all([
     api("/api/reports").then((d) => { reports = d.reports || []; }).catch(() => {}),
-    api("/api/reports/settings").then((d) => { settings = { ...settings, ...d }; }).catch(() => {}),
+    api(`/api/reports/settings?lang=${getLang()}`).then((d) => { settings = { ...settings, ...d }; }).catch(() => {}),
   ]);
   if (!S.summary) await loadSummary().catch(() => {});
   S.reports = reports;
@@ -1225,7 +1232,7 @@ const ACTIONS = {
     try {
       let rep = await api("/api/reports/generate", {
         method: "POST",
-        body: { date, node: values.node_id, template: values.template, prompt: values.prompt, model: values.model },
+        body: { date, node: values.node_id, template: values.template, prompt: values.prompt, model: values.model, lang: getLang() },
       });
       if (rep.job_id) rep = await waitReportJob(rep.job_id, box);
       S.reportRaw = rep.markdown || "";
@@ -1391,6 +1398,8 @@ document.addEventListener("change", (e) => {
   const select = e.target.closest("[data-lang-select]");
   if (!select) return;
   setLang(select.value);
+  // Best effort: keep the hub's stored language in sync for notifications.
+  api("/api/settings/lang", { method: "PUT", body: { lang: select.value } }).catch(() => {});
   // An explicit choice wins over a ?lang= link on the next reload too.
   try {
     const url = new URL(location.href);
