@@ -68,7 +68,7 @@ func usage() {
 	fmt.Print(`neutrino — Claude Code 的遥控器
 
 usage:
-  neu hub init     [--listen 127.0.0.1:8787] [--public-url URL] [--domain DOMAIN] [--force]
+  neu hub init     [--listen 127.0.0.1:8787] [--public-url URL] [--domain DOMAIN] [--trusted-proxies CIDRS] [--force]
   neu hub serve    [--config PATH]
   neu hub passwd   [--config PATH]
   neu node join    --hub URL --code CODE [--name NAME] [--roots PATH,PATH]
@@ -183,6 +183,7 @@ func hubInit(args []string) error {
 	dataDir := fs.String("data-dir", config.DataDir(), "data directory")
 	force := fs.Bool("force", false, "overwrite an existing config")
 	password := fs.String("password", "", "admin password (default: generate)")
+	trustedProxies := fs.String("trusted-proxies", "", "comma-separated trusted proxy IPs/CIDRs")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -225,10 +226,17 @@ func hubInit(args []string) error {
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return err
 	}
+	var proxies []string
+	for _, item := range strings.Split(*trustedProxies, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			proxies = append(proxies, item)
+		}
+	}
 	cfg := &config.HubConfig{
 		Listen: *listen, PublicURL: pubURL, Domain: *domain, DataDir: *dataDir,
 		AdminHash: hash, CookieSecret: auth.RandomToken(32),
 		VAPIDPublicKey: pub, VAPIDPrivateKey: priv, Owner: "default",
+		TrustedProxies: proxies,
 	}
 	if err := config.SaveHub(*path, cfg); err != nil {
 		return err

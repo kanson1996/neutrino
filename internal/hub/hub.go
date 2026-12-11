@@ -5,12 +5,16 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,17 +30,25 @@ import (
 
 const sessionCookie = "neu_session"
 
+const (
+	loginWindow        = 5 * time.Minute
+	loginMaxFailures   = 10
+	loginVerifyWorkers = 3
+)
+
 type Server struct {
-	cfg          *config.HubConfig
-	st           *store.Store
-	reg          *Registry
-	push         *Pusher
-	cookieSecret []byte
-	publicURL    string
-	limiter      *loginLimiter
-	streams      *streamRegistry
-	jobs         *reportJobs
-	updates      *updateState
+	cfg            *config.HubConfig
+	st             *store.Store
+	reg            *Registry
+	push           *Pusher
+	cookieSecret   []byte
+	publicURL      string
+	limiter        *loginLimiter
+	loginSem       chan struct{}
+	trustedProxies []netip.Prefix
+	streams        *streamRegistry
+	jobs           *reportJobs
+	updates        *updateState
 }
 
 func New(cfg *config.HubConfig) (*Server, error) {
@@ -50,16 +62,23 @@ func New(cfg *config.HubConfig) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	proxies, err := parseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		_ = st.Close()
+		return nil, err
+	}
 	s := &Server{
-		cfg:          cfg,
-		st:           st,
-		reg:          NewRegistry(),
-		cookieSecret: []byte(cfg.CookieSecret),
-		publicURL:    strings.TrimRight(cfg.PublicURL, "/"),
-		limiter:      newLoginLimiter(),
-		streams:      newStreamRegistry(),
-		jobs:         newReportJobs(),
-		updates:      newUpdateState(),
+		cfg:            cfg,
+		st:             st,
+		reg:            NewRegistry(),
+		cookieSecret:   []byte(cfg.CookieSecret),
+		publicURL:      strings.TrimRight(cfg.PublicURL, "/"),
+		limiter:        newLoginLimiter(),
+		loginSem:       make(chan struct{}, loginVerifyWorkers),
+		trustedProxies: proxies,
+		streams:        newStreamRegistry(),
+		jobs:           newReportJobs(),
+		updates:        newUpdateState(),
 	}
 	s.push = NewPusher(cfg, st)
 	s.reg.SetHandlers(s.handleNodeEvent, s.handleNodeTerminal, s.handleNodeHello)
@@ -244,8 +263,9 @@ func (s *Server) baseURL(r *http.Request) string {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	ip := remoteIP(r)
+	ip := s.clientIP(r)
 	if !s.limiter.allow(ip) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(loginWindow.Seconds())))
 		writeError(w, http.StatusTooManyRequests, "too many attempts; try again later")
 		return
 	}
@@ -256,10 +276,23 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "password is required")
 		return
 	}
+	// Argon2id is memory-hard (64 MiB per verification). Cap concurrent
+	// verifications so unauthenticated requests cannot exhaust hub memory;
+	// rejected requests get 503 rather than queueing without a bound.
+	select {
+	case s.loginSem <- struct{}{}:
+		defer func() { <-s.loginSem }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusServiceUnavailable, "server busy; try again later")
+		return
+	}
 	if !auth.VerifyPassword(s.cfg.AdminHash, body.Password) {
+		s.limiter.fail(ip)
 		writeError(w, http.StatusUnauthorized, "wrong password")
 		return
 	}
+	s.limiter.succeed(ip)
 	value := auth.SignSession(s.cookieSecret, "admin", 30*24*time.Hour)
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: value, Path: "/", HttpOnly: true,
@@ -300,16 +333,90 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
 }
 
-func remoteIP(r *http.Request) string {
-	if host, _, ok := strings.Cut(r.RemoteAddr, ":"); ok {
+// parseTrustedProxies accepts IPs and CIDRs. Proxy headers are only honored
+// when the direct peer matches one of these entries.
+func parseTrustedProxies(raw []string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, item := range raw {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(item); err == nil {
+			out = append(out, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(item)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted proxy %q (want an IP or CIDR)", item)
+		}
+		addr = addr.Unmap()
+		bits := 128
+		if addr.Is4() {
+			bits = 32
+		}
+		out = append(out, netip.PrefixFrom(addr, bits))
+	}
+	return out, nil
+}
+
+func (s *Server) isTrustedProxy(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, prefix := range s.trustedProxies {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIP returns the address used for login rate limiting. X-Forwarded-For is
+// consulted only when the direct peer is a configured trusted proxy. Walking
+// right-to-left skips trusted proxies, so a client cannot prepend a fake
+// address to the header and escape its own rate limit.
+func (s *Server) clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = strings.Trim(r.RemoteAddr, "[]")
+	}
+	remote, err := netip.ParseAddr(host)
+	if err != nil || !s.isTrustedProxy(remote) {
 		return host
 	}
-	return r.RemoteAddr
+
+	var hops []string
+	for _, value := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(value, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				hops = append(hops, part)
+			}
+		}
+	}
+	client := remote
+	for i := len(hops) - 1; i >= 0; i-- {
+		addr, err := netip.ParseAddr(hops[i])
+		if err != nil {
+			// Do not trust anything left of a malformed hop; use it as an
+			// opaque limiter key (bounded to avoid unbounded map keys).
+			if len(hops[i]) > 64 {
+				return hops[i][:64]
+			}
+			return hops[i]
+		}
+		addr = addr.Unmap()
+		if s.isTrustedProxy(addr) {
+			client = addr
+			continue
+		}
+		return addr.String()
+	}
+	return client.String()
 }
 
 type loginLimiter struct {
 	mu      sync.Mutex
 	entries map[string]*limitEntry
+	now     func() time.Time
 }
 
 type limitEntry struct {
@@ -318,20 +425,46 @@ type limitEntry struct {
 }
 
 func newLoginLimiter() *loginLimiter {
-	return &loginLimiter{entries: map[string]*limitEntry{}}
+	return &loginLimiter{entries: map[string]*limitEntry{}, now: time.Now}
 }
 
+// allow reports whether another attempt may run. It deliberately does not
+// consume an attempt: only failed password checks are recorded.
 func (l *loginLimiter) allow(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := time.Now()
+	now := l.now()
+	l.pruneLocked(now)
 	e := l.entries[ip]
-	if e == nil || now.After(e.reset) {
-		l.entries[ip] = &limitEntry{count: 1, reset: now.Add(5 * time.Minute)}
-		return true
+	return e == nil || e.count < loginMaxFailures
+}
+
+func (l *loginLimiter) fail(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	l.pruneLocked(now)
+	e := l.entries[ip]
+	if e == nil {
+		l.entries[ip] = &limitEntry{count: 1, reset: now.Add(loginWindow)}
+		return
 	}
 	e.count++
-	return e.count <= 10
+}
+
+func (l *loginLimiter) succeed(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.entries, ip)
+	l.pruneLocked(l.now())
+}
+
+func (l *loginLimiter) pruneLocked(now time.Time) {
+	for ip, e := range l.entries {
+		if !now.Before(e.reset) {
+			delete(l.entries, ip)
+		}
+	}
 }
 
 func (s *Server) staticHandler() http.Handler {

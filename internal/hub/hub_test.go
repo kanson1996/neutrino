@@ -2,7 +2,9 @@ package hub
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"golang.org/x/crypto/argon2"
 
 	"github.com/kanson1996/neutrino/internal/auth"
 	"github.com/kanson1996/neutrino/internal/config"
@@ -34,6 +37,11 @@ func testServer(t *testing.T) (*Server, *httptest.Server, *http.Client) {
 		AdminHash: hash, CookieSecret: auth.RandomToken(32),
 		VAPIDPublicKey: "pub", VAPIDPrivateKey: "priv",
 	}
+	return testServerWith(t, cfg)
+}
+
+func testServerWith(t *testing.T, cfg *config.HubConfig) (*Server, *httptest.Server, *http.Client) {
+	t.Helper()
 	s, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +54,190 @@ func testServer(t *testing.T) (*Server, *httptest.Server, *http.Client) {
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar, Timeout: 5 * time.Second}
 	return s, ts, client
+}
+
+// cheapPasswordHash keeps limiter tests fast. The real parameters are covered
+// by auth tests; these tests only need a valid encoded hash.
+func cheapPasswordHash(t *testing.T, password string) string {
+	t.Helper()
+	salt := []byte("0123456789abcdef")
+	key := argon2.IDKey([]byte(password), salt, 1, 8, 1, 32)
+	return fmt.Sprintf("$argon2id$v=19$m=8,t=1,p=1$%s$%s",
+		base64.RawStdEncoding.EncodeToString(salt),
+		base64.RawStdEncoding.EncodeToString(key))
+}
+
+func limiterTestServer(t *testing.T) (*Server, *httptest.Server) {
+	t.Helper()
+	s, ts, _ := testServerWith(t, &config.HubConfig{
+		Listen: "127.0.0.1:0", DataDir: t.TempDir(),
+		AdminHash: cheapPasswordHash(t, "test-password"), CookieSecret: auth.RandomToken(32),
+	})
+	return s, ts
+}
+
+func postLoginPassword(t *testing.T, ts *httptest.Server, password string) int {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/login",
+		strings.NewReader(fmt.Sprintf(`{"password":%q}`, password)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
+}
+
+func TestLoginLimiterCountsOnlyFailures(t *testing.T) {
+	s, ts := limiterTestServer(t)
+	for i := 0; i < loginMaxFailures; i++ {
+		if code := postLoginPassword(t, ts, "wrong-password"); code != http.StatusUnauthorized {
+			t.Fatalf("failure %d status = %d, want 401", i+1, code)
+		}
+	}
+	if code := postLoginPassword(t, ts, "wrong-password"); code != http.StatusTooManyRequests {
+		t.Fatalf("attempt after %d failures = %d, want 429", loginMaxFailures, code)
+	}
+	s.limiter.mu.Lock()
+	blocked := len(s.limiter.entries) == 1
+	s.limiter.mu.Unlock()
+	if !blocked {
+		t.Fatal("failure entry was not recorded")
+	}
+}
+
+func TestLoginSuccessResetsFailures(t *testing.T) {
+	s, ts := limiterTestServer(t)
+	for i := 0; i < loginMaxFailures-1; i++ {
+		if code := postLoginPassword(t, ts, "wrong-password"); code != http.StatusUnauthorized {
+			t.Fatalf("pre-login failure %d status = %d", i+1, code)
+		}
+	}
+	if code := postLoginPassword(t, ts, "test-password"); code != http.StatusOK {
+		t.Fatalf("successful login status = %d", code)
+	}
+	s.limiter.mu.Lock()
+	remaining := len(s.limiter.entries)
+	s.limiter.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("successful login left %d limiter entries", remaining)
+	}
+	for i := 0; i < loginMaxFailures; i++ {
+		if code := postLoginPassword(t, ts, "wrong-password"); code != http.StatusUnauthorized {
+			t.Fatalf("post-reset failure %d status = %d, want 401", i+1, code)
+		}
+	}
+}
+
+func TestLoginLimiterPrunesExpiredEntries(t *testing.T) {
+	l := newLoginLimiter()
+	now := time.Unix(1_000_000, 0)
+	l.now = func() time.Time { return now }
+	for i := 0; i < loginMaxFailures; i++ {
+		if !l.allow("192.0.2.1") {
+			t.Fatalf("attempt %d blocked too early", i+1)
+		}
+		l.fail("192.0.2.1")
+	}
+	if l.allow("192.0.2.1") {
+		t.Fatal("limiter did not block after max failures")
+	}
+	now = now.Add(loginWindow)
+	if !l.allow("192.0.2.1") {
+		t.Fatal("expired entry was not pruned")
+	}
+	l.mu.Lock()
+	n := len(l.entries)
+	l.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("expired entries remain: %d", n)
+	}
+
+	for i := 0; i < 3; i++ {
+		l.fail("192.0.2.2")
+	}
+	l.succeed("192.0.2.2")
+	if !l.allow("192.0.2.2") {
+		t.Fatal("success did not clear the failure count")
+	}
+}
+
+func TestClientIPTrustedProxies(t *testing.T) {
+	cfg := &config.HubConfig{
+		Listen: "127.0.0.1:0", DataDir: t.TempDir(),
+		AdminHash: cheapPasswordHash(t, "test-password"), CookieSecret: auth.RandomToken(32),
+		TrustedProxies: []string{"127.0.0.1/32", "10.0.0.0/8"},
+	}
+	s, _, _ := testServerWith(t, cfg)
+
+	request := func(remote, xff string) string {
+		r := httptest.NewRequest(http.MethodPost, "/api/login", nil)
+		r.RemoteAddr = remote
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		return s.clientIP(r)
+	}
+	cases := []struct {
+		name, remote, xff, want string
+	}{
+		{"trusted proxy, single hop", "127.0.0.1:4444", "203.0.113.9", "203.0.113.9"},
+		{"trusted proxy, multi hop", "127.0.0.1:4444", "198.51.100.7, 10.1.2.3", "198.51.100.7"},
+		{"spoofed left value ignored", "127.0.0.1:4444", "1.2.3.4, 203.0.113.9", "203.0.113.9"},
+		{"all hops trusted", "127.0.0.1:4444", "10.0.0.9, 10.1.2.3", "10.0.0.9"},
+		{"no header", "127.0.0.1:4444", "", "127.0.0.1"},
+		{"untrusted peer ignores header", "198.51.100.5:4444", "203.0.113.9", "198.51.100.5"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := request(tc.remote, tc.xff); got != tc.want {
+				t.Fatalf("clientIP = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	untrustedCfg := &config.HubConfig{
+		Listen: "127.0.0.1:0", DataDir: t.TempDir(),
+		AdminHash: cheapPasswordHash(t, "test-password"), CookieSecret: auth.RandomToken(32),
+	}
+	plain, _, _ := testServerWith(t, untrustedCfg)
+	r := httptest.NewRequest(http.MethodPost, "/api/login", nil)
+	r.RemoteAddr = "127.0.0.1:4444"
+	r.Header.Set("X-Forwarded-For", "203.0.113.9")
+	if got := plain.clientIP(r); got != "127.0.0.1" {
+		t.Fatalf("unconfigured proxy trusted the header: %q", got)
+	}
+}
+
+func TestInvalidTrustedProxyRejected(t *testing.T) {
+	cfg := &config.HubConfig{
+		Listen: "127.0.0.1:0", DataDir: t.TempDir(),
+		AdminHash: cheapPasswordHash(t, "test-password"), CookieSecret: auth.RandomToken(32),
+		TrustedProxies: []string{"not-an-ip"},
+	}
+	if _, err := New(cfg); err == nil {
+		t.Fatal("invalid trusted_proxies entry was accepted")
+	}
+}
+
+func TestLoginArgon2ConcurrencyCap(t *testing.T) {
+	s, ts := limiterTestServer(t)
+	for i := 0; i < cap(s.loginSem); i++ {
+		s.loginSem <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < cap(s.loginSem); i++ {
+			<-s.loginSem
+		}
+	}()
+	if code := postLoginPassword(t, ts, "test-password"); code != http.StatusServiceUnavailable {
+		t.Fatalf("login with full verifier semaphore = %d, want 503", code)
+	}
 }
 
 func login(t *testing.T, ts *httptest.Server, client *http.Client) {

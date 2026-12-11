@@ -2,6 +2,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
+import { messageSignature } from "./message-signature.js";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 
@@ -344,14 +345,6 @@ async function loadSession(nodeId, id) {
   } catch (_) {}
   if (!info) info = { id, node_id: nodeId, title: id.slice(0, 8), cwd: "", status: "unknown", last_active: 0 };
   return info;
-}
-
-function messageSignature(messages) {
-  if (!messages?.length) return "0";
-  const last = messages[messages.length - 1];
-  let blocks = 0;
-  for (const m of messages) blocks += m.blocks?.length || 0;
-  return messages.length + ":" + blocks + ":" + (last.id || "");
 }
 
 function renderToolInput(input) {

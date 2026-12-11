@@ -151,6 +151,14 @@ hub.example.com {
 }
 ```
 
+hub 在反向代理后面时，把反代地址加进 `hub.json` 的 `trusted_proxies`（或 `hub init` 时传 `--trusted-proxies`），登录限流才能看到真实客户端 IP：
+
+```json
+"trusted_proxies": ["127.0.0.1/32"]
+```
+
+只有来自这些地址的 `X-Forwarded-For` 会被采信；客户端直连 hub 时保持为空。
+
 ### 方式 C：只在内网 / Tailscale
 
 把 `--listen` 绑到内网地址或 `127.0.0.1`，用 Tailscale Serve / 公司 VPN 访问。Web Push 需要安全上下文；Tailscale 的 HTTPS 域名可用。
@@ -231,7 +239,7 @@ curl -fsSL https://hub.example.com/install.sh | sh -s -- --code CODE --auto-upda
 ## CLI
 
 ```
-neu hub init [--listen ...] [--public-url ...] [--domain ...] [--password ...] [--force]
+neu hub init [--listen ...] [--public-url ...] [--domain ...] [--trusted-proxies ...] [--password ...] [--force]
 neu hub serve [--config ...]
 neu hub passwd [--config ...]
 neu node join --hub URL --code CODE [--name ...] [--roots ...] [--claude-dir ...]
@@ -256,6 +264,7 @@ hub 配置包含 Argon2id 管理员哈希、cookie secret、VAPID 密钥；node 
 
 - Web Push：在「我的 → 推送通知」启用；iOS 需 16.4+ 且把 PWA 添加到主屏幕。
 - Bark：在 `hub.json` 里设置 `bark_url`（例如 `https://api.day.app/YOUR_KEY`）。
+- 通知正文默认是固定状态文案，不包含 Claude 回复、代码或文件路径。如需把最后一次 Claude 总结（Stop）或 hook 消息（确认/等待）作为正文，在 `node.json` 设置 `"notify_include_summary": true`；此时正文会经过浏览器推送服务，以及配置的 Bark 服务器。
 - 通知来源是 Claude Code hooks；即使你直接 SSH 跑 `claude`，只要 hooks 安装在该用户下，通知也会到达。
 - 收到「等待确认」时，neutrino 会截取终端最后若干行解析编号选项；解析失败时只展示终端和数字键，不猜。
 
@@ -320,7 +329,7 @@ scripts/                  构建与图标脚本
 - 公网 hub 等价于公网 SSH 入口。请使用 HTTPS、强密码、尽量放在 Tailscale / 公司 VPN 后。
 - node 以你的 Unix 用户运行；终端继承该用户的全部权限（包括 sudo）。生产环境请收紧权限。
 - 所有 Claude 权限确认都需要你手动选择；neutrino 不会自动批准。`bypassPermissions` 只应在隔离环境使用。
-- Web Push 载荷经过浏览器推送服务；默认只发标题/少量正文，不发代码内容。
+- Web Push 载荷经过浏览器推送服务。默认通知正文是固定状态文案，不发送 Claude 回复、代码或文件路径；如果开启 `notify_include_summary`，正文可能包含 Claude 的总结或 hook 消息，并会经过这些第三方服务（以及配置的 Bark 服务器）。通知标题仍会包含节点名和由 prompt 生成的会话标题。
 - 共享服务器必须一人一个 Unix 账号、一人一个 node；共用登录就没有会话隔离。
 
 ## 已知限制

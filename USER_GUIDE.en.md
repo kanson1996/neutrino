@@ -147,7 +147,7 @@ Enable under "Me → Push notifications".
 
 - **iPhone / iPad**: iOS 16.4+; add the web page to the home screen first, then open it from the home screen and enable notifications.
 - **Android / desktop**: Chrome / Edge / Safari usually work directly.
-- Notification content is limited to the machine, session title, and a short reason by default; no code body is sent.
+- The notification body is fixed status text by default (the machine and session title still appear); no Claude reply or code is sent. To use the last Claude summary / hook message as the body, set `"notify_include_summary": true` in `node.json`; the body then passes through browser push services (and your Bark server, if configured).
 - Bark is also supported: set `bark_url` in the hub's `hub.json` and restart the hub.
 
 ## 6. Daily report
