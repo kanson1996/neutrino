@@ -409,16 +409,10 @@ function renderBlocks(blocks) {
     }
     if (b.type === "tool_use") {
       const sum = toolSummary(b.input);
-      return `<div class="tool-card">
-        <div class="tool-head"><span class="tool-name">${esc(b.name || t("messages.toolFallback"))}</span><span class="tool-args">${esc(sum)}</span></div>
-        <div class="tool-body"><pre>${renderToolInput(b.input)}</pre></div>
-      </div>`;
+      return `<details class="tool-card"><summary class="tool-head"><span class="tool-name">${esc(b.name || t("messages.toolFallback"))}</span><span class="tool-args">${esc(sum)}</span></summary><div class="tool-body"><pre>${renderToolInput(b.input)}</pre></div></details>`;
     }
     if (b.type === "tool_result") {
-      return `<div class="tool-result ${b.is_error ? "error" : ""}">
-        <div class="tool-result-label">${b.is_error ? t("messages.toolError") : t("messages.toolOutput")}</div>
-        <pre>${esc(b.content || "")}</pre>
-      </div>`;
+      return `<details class="tool-result ${b.is_error ? "error" : ""}"><summary class="tool-result-label">${b.is_error ? t("messages.toolError") : t("messages.toolOutput")}</summary><pre>${esc(b.content || "")}</pre></details>`;
     }
     return "";
   }).join("");
@@ -535,21 +529,22 @@ function terminalPanelHTML() {
       </div>`;
 }
 
-function renderSessionView({ includeTerminalPanel = true } = {}) {
+function renderSessionView({ includeTerminalPanel = true, scrollToLatest = true } = {}) {
   if (!S.session) return;
   const { info, messages, pane, messagesError } = S.session;
   shell("sessions", `
     <div class="session-page">
       <div class="backline" data-nav="#/sessions/${encodeURIComponent(info.node_id)}">${icons.back} ${esc(info.node_name || info.node_id)}</div>
       ${sessionHeaderHTML(info)}
-      <div id="approval-slot">${approvalHTML(pane, info.status, info)}</div>
       ${includeTerminalPanel ? terminalPanelHTML() : ""}
       ${messagesError ? `<div class="error-box" style="margin-top:12px">${esc(t("session.messagesError", { error: messagesError }))}</div>` : ""}
       <div class="messages" id="messages">${renderMessagesHTML(messages, info)}</div>
+      <div id="approval-slot">${approvalHTML(pane, info.status, info)}</div>
       ${composerHTML(info)}
     </div>`);
-  const box = document.getElementById("messages");
-  if (box) box.scrollTop = box.scrollHeight;
+  if (scrollToLatest) {
+    requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "auto" }));
+  }
   attachComposer();
   startPolling();
 }
@@ -565,12 +560,16 @@ function rerenderForLang() {
 
 function rerenderSessionPreservingTerminal() {
   const panel = document.getElementById("terminal-panel");
+  const scrollY = window.scrollY;
   if (panel) panel.remove();
-  renderSessionView({ includeTerminalPanel: false });
-  if (!panel) return;
-  const slot = document.getElementById("approval-slot");
-  if (!slot) return;
-  slot.insertAdjacentElement("afterend", panel);
+  renderSessionView({ includeTerminalPanel: false, scrollToLatest: false });
+  if (!panel) {
+    window.scrollTo({ top: scrollY, behavior: "auto" });
+    return;
+  }
+  const header = document.getElementById("session-header");
+  if (header) header.insertAdjacentElement("afterend", panel);
+  window.scrollTo({ top: scrollY, behavior: "auto" });
   const title = panel.querySelector(".terminal-head .tool-name");
   if (title) title.textContent = t("session.terminalPanelTitle");
   const collapse = panel.querySelector('[data-action="terminal"]');
@@ -623,9 +622,9 @@ async function refreshSession() {
       current.messages = messages;
       const box = document.getElementById("messages");
       if (box) {
-        const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+        const nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
         box.innerHTML = renderMessagesHTML(messages, current.info);
-        if (nearBottom) box.scrollTop = box.scrollHeight;
+        if (nearBottom) window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "auto" });
       }
     }
     current.tick++;
@@ -643,7 +642,11 @@ async function refreshSession() {
         if (current.info.status === "waiting") {
           const pane = await api(`/api/sessions/${encodeURIComponent(current.nodeId)}/${encodeURIComponent(current.id)}/pane`).catch(() => null);
           const slot = document.getElementById("approval-slot");
-          if (slot) slot.innerHTML = approvalHTML(pane, current.info.status, current.info);
+          if (slot) {
+            const nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
+            slot.innerHTML = approvalHTML(pane, current.info.status, current.info);
+            if (nearBottom) window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "auto" });
+          }
         } else {
           const slot = document.getElementById("approval-slot");
           if (slot) slot.innerHTML = "";
