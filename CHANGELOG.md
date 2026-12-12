@@ -10,6 +10,27 @@
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-12
+
+### 新增
+
+- 英文优先界面：PWA、服务端消息、通知、日报与 CLI 默认英文；中文仍可在「设置 → 语言」中使用，也可用 `?lang=zh` 或 `NEUTRINO_LANG` 覆盖。
+- `docker compose up -d` 启动 hub 并持久化数据卷；可选的 Caddy profile 负责终止 TLS。
+- 支持用 Go 安装：`go install github.com/kanson1996/neutrino/cmd/neu@v0.2.0`（Go 1.26.12+）。
+- README 截图与手机接管演示，以及仓库 Social preview。
+
+### 变更
+
+- 界面默认英文。原有中文用户可在「设置 → 语言」切换，或用 `?lang=zh` 打开 hub；hub 会保存该选择，并用于通知与 node 消息。
+- 通知正文默认不再包含 transcript 文本；可在 `node.json` 里设置 `notify_include_summary` 开启。
+- 规范模块路径为 `github.com/kanson1996/neutrino`。
+- 会话页打开后直接定位到最新消息；只有停在底部附近时才跟随新输出；工具调用和工具输出默认折叠成一行，点击展开。
+
+### 修复
+
+- 发版前审计修复：登录与接入码限流、可信代理支持、改密后轮换会话 cookie、node 存活心跳、睡眠或网络变化后终端重连，以及降低写放大。
+- 过长的权限确认选项在手机上不再溢出；桌面端 composer 与按键行不再被悬浮标签栏遮挡。
+
 ## [v0.1.1] - 2026-12-06
 
 ### 修复
@@ -42,6 +63,7 @@
 - 修复 sheet 表单提交、会话页溢出视口的问题。
 - 提供跨平台 node 二进制，并在缺失时给出说明；文档补充交叉编译方式。
 
-[Unreleased]: https://github.com/kanson1996/neutrino/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/kanson1996/neutrino/compare/v0.2.0...HEAD
+[v0.2.0]: https://github.com/kanson1996/neutrino/compare/v0.1.1...v0.2.0
 [v0.1.1]: https://github.com/kanson1996/neutrino/compare/v0.1.0...v0.1.1
 [v0.1.0]: https://github.com/kanson1996/neutrino/releases/tag/v0.1.0

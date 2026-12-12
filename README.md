@@ -11,12 +11,24 @@ English | [简体中文](README.zh-CN.md)
 
 neutrino is a self-hosted, single-user control plane: one hub manages native Claude Code sessions across multiple machines. Open the same PWA on your phone or computer to resume sessions, watch terminals, handle permission prompts, receive notifications, and generate cross-machine daily reports.
 
+![neutrino: all your Claude Code sessions, one place](docs/assets/home.png)
+
 - **Native**: Sessions are Claude Code's own sessions. Any session created in neutrino will always show up under `claude --resume` when you SSH into the machine.
 - **Zero sync**: Transcripts, code, and artifacts stay on the original machine; the hub only caches metadata.
 - **Escape hatch**: tmux is underneath. If the hub or node goes down, `ssh + tmux attach` still lets you keep working.
 - **Single binary**: One `neu` is the hub, the node, and the CLI at once; the bbolt KV store, notifications, and frontend assets are all embedded.
 
 To understand why this exists, see [background.md](background.md) (in Chinese). See [design.md](design.md) (in Chinese) for the design document, [USER_GUIDE.en.md](USER_GUIDE.en.md) for the user guide, and [DEPENDENCIES.md](DEPENDENCIES.md) (in Chinese) for the dependency details.
+
+## Take over from your phone
+
+claude is about to run `git push` on your workstation while you are away from your desk. neutrino sends the permission prompt to your phone: approve it there, watch the same terminal keep working, and reply when the job is done — all on the machine where the session actually runs.
+
+![Approving a Claude Code permission prompt from a phone](docs/assets/takeover.gif)
+
+| All sessions across machines | Session detail |
+| --- | --- |
+| ![Session list across machines](docs/assets/sessions.png) | ![Session detail with a permission prompt](docs/assets/session.png) |
 
 ## Why neutrino
 
@@ -94,6 +106,12 @@ sha256sum -c checksums.txt --ignore-missing   # on macOS use shasum -a 256 -c ch
 ```
 
 What you download is a single `neu` executable (hub, node, and CLI are the same binary). You can `mv neu-darwin-arm64 neu` and put it on your `PATH`, or invoke it by absolute path. Then follow the `hub init` / `hub serve` / `node join` steps in [Quick start (local)](#quick-start-local); to deploy the hub to a server, see [Deploying to a server](#deploying-to-a-server); to upgrade, see [Releases and upgrades](#releases-and-upgrades).
+
+Or install with Go 1.26.12+:
+
+```bash
+go install github.com/kanson1996/neutrino/cmd/neu@v0.2.0
+```
 
 > Windows is not supported yet: there are no prebuilt Windows binaries, and the node has only been verified on Linux / macOS.
 
@@ -360,8 +378,6 @@ scripts/                  build and icon scripts
 - Structured auditing, a device management page, and artifact previews are not implemented yet.
 - `install.sh` downloads the hub's current-platform binary by default; for cross-architecture installs, use `make dist` and provide the matching files.
 - Windows nodes are not supported; Linux and macOS work.
-- The web UI is currently Chinese-only; an English interface is on the [roadmap](ROADMAP.en.md).
-- The Go module path is now `github.com/kanson1996/neutrino`; the published v0.1.x releases still use the old path, so `go install` has to wait for the next release (v0.2.0). For now, use the [prebuilt binaries from Releases](#download-and-install) or build from source (`make build`).
 
 ## Documentation
 
