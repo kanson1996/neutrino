@@ -18,7 +18,7 @@ func TestFormatReport(t *testing.T) {
 				Errors: []string{"一个测试失败"},
 			}},
 		},
-	}, []string{"cloud-02 离线"})
+	}, []string{"cloud-02 离线"}, "zh")
 	for _, want := range []string{"# 工作日报 · 2026-12-05", "## cloud-01", "修复导出", "export.go", "go test", "cloud-02 离线"} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("report missing %q:\n%s", want, md)

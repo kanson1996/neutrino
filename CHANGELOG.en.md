@@ -10,6 +10,27 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-12
+
+### Added
+
+- English-first UI: the PWA, server messages, notifications, daily reports and CLI default to English; Chinese stays available in Settings → Language, with `?lang=zh` or `NEUTRINO_LANG` as overrides.
+- `docker compose up -d` runs the hub with a persistent volume; an optional Caddy profile terminates TLS.
+- Installable with Go: `go install github.com/kanson1996/neutrino/cmd/neu@v0.2.0` (Go 1.26.12+).
+- README screenshots and a phone-takeover demo, plus a repository social preview.
+
+### Changed
+
+- The interface defaults to English. Existing Chinese users can switch in Settings → Language or open the hub with `?lang=zh`; the hub stores the choice and uses it for notifications and node messages.
+- Notification bodies no longer contain transcript text by default; opt in with `notify_include_summary` in `node.json`.
+- The canonical module path is `github.com/kanson1996/neutrino`.
+- Session pages open at the latest message, follow new output only while you are near the bottom, and collapse tool calls and tool output into one-line expandable rows.
+
+### Fixed
+
+- Pre-release audit fixes: login and enrollment rate limits, trusted-proxy support, session-cookie rotation on password change, node liveness pings, terminal reconnect after sleep or network changes, and lower write amplification.
+- Long permission-prompt options no longer overflow on phones; on desktop the composer and its key row no longer sit under the floating tab bar.
+
 ## [v0.1.1] - 2026-12-06
 
 ### Fixed
@@ -42,6 +63,7 @@ Initial MVP release.
 - Fixed sheet form submission and the session page overflowing the viewport.
 - Provide cross-platform node binaries and explain when one is missing; document the cross-compilation steps.
 
-[Unreleased]: https://github.com/kanson1996/neutrino/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/kanson1996/neutrino/compare/v0.2.0...HEAD
+[v0.2.0]: https://github.com/kanson1996/neutrino/compare/v0.1.1...v0.2.0
 [v0.1.1]: https://github.com/kanson1996/neutrino/compare/v0.1.0...v0.1.1
 [v0.1.0]: https://github.com/kanson1996/neutrino/releases/tag/v0.1.0

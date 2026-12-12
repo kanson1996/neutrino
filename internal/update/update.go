@@ -22,6 +22,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/kanson1996/neutrino/internal/i18n"
 )
 
 // DefaultRepo is the GitHub repository that publishes releases.
@@ -68,6 +70,8 @@ type Client struct {
 	APIBase string
 	HTTP    *http.Client
 	Token   string
+	// Lang selects the language of user-visible errors ("en" by default).
+	Lang string
 }
 
 func NewClient(repo string) *Client {
@@ -96,7 +100,7 @@ func apiBase() string {
 
 func (c *Client) Latest(ctx context.Context) (Release, error) {
 	if Disabled() {
-		return Release{}, fmt.Errorf("更新检查已关闭（NEUTRINO_DISABLE_UPDATE_CHECK）")
+		return Release{}, fmt.Errorf("%s", i18n.T(c.Lang, "update.disabled"))
 	}
 	url := fmt.Sprintf("%s/repos/%s/releases/latest", c.APIBase, c.Repo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -114,11 +118,11 @@ func (c *Client) Latest(ctx context.Context) (Release, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return Release{}, fmt.Errorf("%s 没有可见的 release：私有仓库请设置 NEUTRINO_GITHUB_TOKEN（或 GITHUB_TOKEN）；或者还没有打 tag 发布", c.Repo)
+		return Release{}, fmt.Errorf("%s", i18n.T(c.Lang, "update.no_release", c.Repo))
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return Release{}, fmt.Errorf("查询最新版本失败：%s %s", resp.Status, strings.TrimSpace(string(body)))
+		return Release{}, fmt.Errorf("%s", i18n.T(c.Lang, "update.latest_query_failed", resp.Status, strings.TrimSpace(string(body))))
 	}
 	var payload struct {
 		TagName     string    `json:"tag_name"`
@@ -135,7 +139,7 @@ func (c *Client) Latest(ctx context.Context) (Release, error) {
 		return Release{}, err
 	}
 	if payload.TagName == "" {
-		return Release{}, fmt.Errorf("最新 release 没有 tag")
+		return Release{}, fmt.Errorf("%s", i18n.T(c.Lang, "update.release_no_tag"))
 	}
 	rel := Release{
 		Version: payload.TagName, Notes: payload.Body, URL: payload.HTMLURL,
@@ -247,8 +251,13 @@ func Newer(latest, current string) bool {
 }
 
 // Download fetches url into dest (mode 0755). token is optional and is only
-// needed for private release assets.
+// needed for private release assets. Errors are English.
 func Download(ctx context.Context, client *http.Client, url, dest, token string) error {
+	return DownloadLang(ctx, client, url, dest, token, i18n.EN)
+}
+
+// DownloadLang is Download with explicit error language.
+func DownloadLang(ctx context.Context, client *http.Client, url, dest, token, lang string) error {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Minute}
 	}
@@ -267,7 +276,7 @@ func Download(ctx context.Context, client *http.Client, url, dest, token string)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载失败：%s", resp.Status)
+		return fmt.Errorf("%s", i18n.T(lang, "update.download_failed", resp.Status))
 	}
 	tmp := dest + ".part"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
@@ -286,8 +295,12 @@ func Download(ctx context.Context, client *http.Client, url, dest, token string)
 	return os.Rename(tmp, dest)
 }
 
-// FetchChecksums downloads a sha256sum-style checksums file.
+// FetchChecksums downloads a sha256sum-style checksums file. Errors are English.
 func FetchChecksums(ctx context.Context, client *http.Client, url, token string) (map[string]string, error) {
+	return fetchChecksumsLang(ctx, client, url, token, i18n.EN)
+}
+
+func fetchChecksumsLang(ctx context.Context, client *http.Client, url, token, lang string) (map[string]string, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
@@ -305,7 +318,7 @@ func FetchChecksums(ctx context.Context, client *http.Client, url, token string)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("下载校验和失败：%s", resp.Status)
+		return nil, fmt.Errorf("%s", i18n.T(lang, "update.checksums_download_failed", resp.Status))
 	}
 	sums := map[string]string{}
 	sc := bufio.NewScanner(io.LimitReader(resp.Body, 1<<20))
@@ -319,8 +332,12 @@ func FetchChecksums(ctx context.Context, client *http.Client, url, token string)
 	return sums, sc.Err()
 }
 
-// VerifyChecksum compares the sha256 of path with want (hex).
+// VerifyChecksum compares the sha256 of path with want (hex). Errors are English.
 func VerifyChecksum(path, want string) error {
+	return verifyChecksumLang(path, want, i18n.EN)
+}
+
+func verifyChecksumLang(path, want, lang string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -332,7 +349,7 @@ func VerifyChecksum(path, want string) error {
 	}
 	got := hex.EncodeToString(h.Sum(nil))
 	if !strings.EqualFold(got, strings.TrimSpace(want)) {
-		return fmt.Errorf("校验和不匹配（期望 %s，实际 %s）", want, got)
+		return fmt.Errorf("%s", i18n.T(lang, "update.checksum_mismatch", want, got))
 	}
 	return nil
 }
@@ -342,24 +359,28 @@ func VerifyChecksum(path, want string) error {
 // must not satisfy v0.1.1, and a prerelease token must not satisfy the final
 // version.
 func VerifyVersion(path, want string) error {
+	return verifyVersionLang(path, want, i18n.EN)
+}
+
+func verifyVersionLang(path, want, lang string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, path, "version").CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("新二进制无法运行：%v %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s", i18n.T(lang, "update.verify_run_failed", err, strings.TrimSpace(string(out))))
 	}
 	want = strings.TrimPrefix(strings.TrimSpace(want), "v")
 	if want == "" {
-		return fmt.Errorf("期望版本为空")
+		return fmt.Errorf("%s", i18n.T(lang, "update.verify_empty_version"))
 	}
 	firstLine := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
 	fields := strings.Fields(firstLine)
 	if len(fields) < 2 || fields[0] != "neutrino" {
-		return fmt.Errorf("无法解析新二进制的版本输出：%s", firstLine)
+		return fmt.Errorf("%s", i18n.T(lang, "update.verify_parse_failed", firstLine))
 	}
 	got := strings.TrimPrefix(fields[1], "v")
 	if got != want {
-		return fmt.Errorf("新二进制版本不符（期望 %s，实际 %s）：%s", want, got, firstLine)
+		return fmt.Errorf("%s", i18n.T(lang, "update.verify_version_mismatch", want, got, firstLine))
 	}
 	return nil
 }
@@ -367,24 +388,28 @@ func VerifyVersion(path, want string) error {
 // verifyDownloaded enforces the release's checksums file. Releases always
 // publish checksums.txt; a missing file or an unlisted asset is treated as a
 // failed verification rather than silently skipping the check.
-func verifyDownloaded(ctx context.Context, client *http.Client, sumsURL, asset, path, token string) error {
+func verifyDownloaded(ctx context.Context, client *http.Client, sumsURL, asset, path, token, lang string) error {
 	if sumsURL == "" {
-		return fmt.Errorf("release 缺少 checksums.txt，拒绝安装")
+		return fmt.Errorf("%s", i18n.T(lang, "update.checksums_missing"))
 	}
-	sums, err := FetchChecksums(ctx, client, sumsURL, token)
+	sums, err := fetchChecksumsLang(ctx, client, sumsURL, token, lang)
 	if err != nil {
 		return err
 	}
 	want, ok := sums[asset]
 	if !ok || strings.TrimSpace(want) == "" {
-		return fmt.Errorf("checksums.txt 中没有 %s，拒绝安装", asset)
+		return fmt.Errorf("%s", i18n.T(lang, "update.checksums_asset_missing", asset))
 	}
-	return VerifyChecksum(path, want)
+	return verifyChecksumLang(path, want, lang)
 }
 
 // ReplaceExecutable atomically swaps newPath into place of the running binary,
 // keeping the previous one as <exe>.old for rollback.
 func ReplaceExecutable(newPath string) (string, error) {
+	return replaceExecutableLang(newPath, i18n.EN)
+}
+
+func replaceExecutableLang(newPath, lang string) (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -395,24 +420,30 @@ func ReplaceExecutable(newPath string) (string, error) {
 	backup := exe + ".old"
 	_ = os.Remove(backup)
 	if err := os.Rename(exe, backup); err != nil {
-		return "", fmt.Errorf("备份旧二进制失败：%w", err)
+		return "", fmt.Errorf("%s", i18n.T(lang, "update.backup_failed", err))
 	}
 	if err := os.Rename(newPath, exe); err != nil {
 		_ = os.Rename(backup, exe)
-		return "", fmt.Errorf("替换二进制失败：%w", err)
+		return "", fmt.Errorf("%s", i18n.T(lang, "update.replace_failed", err))
 	}
 	return backup, nil
 }
 
-// Install replaces the running binary with the downloaded one at path.
+// Install replaces the running binary with the downloaded one at path. Errors
+// are English.
 func Install(path, wantVersion string) (string, error) {
+	return InstallLang(path, wantVersion, i18n.EN)
+}
+
+// InstallLang is Install with explicit error language.
+func InstallLang(path, wantVersion, lang string) (string, error) {
 	if err := os.Chmod(path, 0o755); err != nil {
 		return "", err
 	}
-	if err := VerifyVersion(path, wantVersion); err != nil {
+	if err := verifyVersionLang(path, wantVersion, lang); err != nil {
 		return "", err
 	}
-	return ReplaceExecutable(path)
+	return replaceExecutableLang(path, lang)
 }
 
 // ReExec replaces the current process with the (already upgraded) binary.
@@ -437,14 +468,14 @@ func (c *Client) SelfUpdate(ctx context.Context, current, commit string, force b
 	}
 	st := statusFor(rel, current, commit, runtime.GOOS, runtime.GOARCH)
 	if !st.Available && !(force && !IsDev(st.Latest) && st.Latest != current) {
-		return st, fmt.Errorf("已经是最新版本 %s", DisplayVersion(current))
+		return st, fmt.Errorf("%s", i18n.T(c.Lang, "update.up_to_date", DisplayVersion(current)))
 	}
 	if st.Asset == "" {
-		return st, fmt.Errorf("最新版本 %s 没有 %s 的二进制", st.Latest, AssetName(runtime.GOOS, runtime.GOARCH))
+		return st, fmt.Errorf("%s", i18n.T(c.Lang, "update.no_asset", st.Latest, AssetName(runtime.GOOS, runtime.GOARCH)))
 	}
 	dlURL := rel.assets[st.Asset]
 	if dlURL == "" {
-		return st, fmt.Errorf("最新版本缺少 %s 资产", st.Asset)
+		return st, fmt.Errorf("%s", i18n.T(c.Lang, "update.missing_asset", st.Asset))
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -455,13 +486,13 @@ func (c *Client) SelfUpdate(ctx context.Context, current, commit string, force b
 	}
 	tmp := exe + ".new"
 	defer os.Remove(tmp)
-	if err := Download(ctx, c.HTTP, dlURL, tmp, c.Token); err != nil {
+	if err := DownloadLang(ctx, c.HTTP, dlURL, tmp, c.Token, c.Lang); err != nil {
 		return st, err
 	}
-	if err := verifyDownloaded(ctx, c.HTTP, rel.assets["checksums.txt"], st.Asset, tmp, c.Token); err != nil {
+	if err := verifyDownloaded(ctx, c.HTTP, rel.assets["checksums.txt"], st.Asset, tmp, c.Token, c.Lang); err != nil {
 		return st, err
 	}
-	if _, err := Install(tmp, st.Latest); err != nil {
+	if _, err := InstallLang(tmp, st.Latest, c.Lang); err != nil {
 		return st, err
 	}
 	return st, nil

@@ -17,12 +17,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/acme/autocert"
 
 	"github.com/kanson1996/neutrino/internal/auth"
 	"github.com/kanson1996/neutrino/internal/config"
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 	"github.com/kanson1996/neutrino/internal/store"
 	"github.com/kanson1996/neutrino/internal/web"
@@ -53,6 +55,7 @@ type Server struct {
 	jobs           *reportJobs
 	updates        *updateState
 	nodeWrites     *nodePersistThrottle
+	lang           atomic.Value // string: "en" or "zh"
 }
 
 func New(cfg *config.HubConfig) (*Server, error) {
@@ -89,10 +92,102 @@ func New(cfg *config.HubConfig) (*Server, error) {
 	s.push = NewPusher(cfg, st)
 	s.reg.SetHandlers(s.handleNodeEvent, s.handleNodeTerminal, s.handleNodeHello)
 	s.reg.SetOffline(s.streams.closeNode)
+	storedLang, err := st.GetLang()
+	if err != nil {
+		log.Printf("read language setting: %v", err)
+		storedLang = i18n.EN
+	}
+	s.setLang(storedLang)
 	return s, nil
 }
 
 func (s *Server) Close() error { return s.st.Close() }
+
+// Lang returns the hub's stored server language ("en" or "zh"). It is used for
+// asynchronous copy (notifications, node messages, background update checks)
+// and as the fallback when a request carries no Accept-Language header.
+func (s *Server) Lang() string {
+	if v, ok := s.lang.Load().(string); ok && v != "" {
+		return v
+	}
+	return i18n.EN
+}
+
+func (s *Server) setLang(lang string) string {
+	l := i18n.Normalize(lang)
+	if l == "" {
+		l = i18n.EN
+	}
+	s.lang.Store(l)
+	return l
+}
+
+// requestLang negotiates the language for one HTTP request: the first
+// Accept-Language tag wins (zh* -> zh, anything else -> en), and a request
+// without the header uses the stored server language.
+func (s *Server) requestLang(r *http.Request) string {
+	raw := r.Header.Get("Accept-Language")
+	if raw == "" {
+		return s.Lang()
+	}
+	for _, part := range strings.Split(raw, ",") {
+		tag := part
+		if i := strings.IndexByte(tag, ';'); i >= 0 {
+			tag = tag[:i]
+		}
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
+			continue
+		}
+		if lang := i18n.Normalize(tag); lang != "" {
+			return lang
+		}
+	}
+	return i18n.EN
+}
+
+// handleSetLang persists the language choice and tells every connected node so
+// their notifications and RPC errors switch immediately.
+func (s *Server) handleSetLang(w http.ResponseWriter, r *http.Request) {
+	lang := s.requestLang(r)
+	var body struct {
+		Lang string `json:"lang"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.err.invalid_request"))
+		return
+	}
+	value := strings.ToLower(strings.TrimSpace(body.Lang))
+	if value != i18n.EN && value != i18n.ZH {
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.err.lang_invalid"))
+		return
+	}
+	if err := s.st.SetLang(value); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.setLang(value)
+	s.broadcastLang(value)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "lang": value})
+}
+
+func (s *Server) broadcastLang(lang string) {
+	for _, id := range s.reg.IDs() {
+		if err := s.reg.Send(id, &protocol.Envelope{Type: "lang", Lang: lang}); err != nil {
+			log.Printf("send lang to node %s: %v", id, err)
+		}
+	}
+}
+
+// nodeError localizes hub-generated node connectivity errors; errors returned
+// by a node are already in the node's own language and pass through.
+func nodeError(lang string, err error) string {
+	var offline *NodeOfflineError
+	if errors.As(err, &offline) {
+		return i18n.T(lang, "hub.err.node_is_offline")
+	}
+	return err.Error()
+}
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -104,6 +199,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/logout", s.auth(s.handleLogout))
 	mux.HandleFunc("GET /api/me", s.auth(s.handleMe))
 	mux.HandleFunc("GET /api/config", s.auth(s.handleConfig))
+	mux.HandleFunc("PUT /api/settings/lang", s.auth(s.handleSetLang))
 	mux.HandleFunc("GET /api/summary", s.auth(s.handleSummary))
 	mux.HandleFunc("GET /api/nodes", s.auth(s.handleNodes))
 	mux.HandleFunc("GET /api/sessions", s.auth(s.handleSessions))
@@ -225,12 +321,13 @@ func (s *Server) Run(ctx context.Context) error {
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		lang := s.requestLang(r)
 		if _, ok := s.currentUser(r); !ok {
-			writeError(w, http.StatusUnauthorized, "login required")
+			writeError(w, http.StatusUnauthorized, i18n.T(lang, "hub.err.login_required"))
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !s.sameOrigin(r) {
-			writeError(w, http.StatusForbidden, "origin not allowed")
+			writeError(w, http.StatusForbidden, i18n.T(lang, "hub.err.origin_not_allowed"))
 			return
 		}
 		next(w, r)
@@ -382,17 +479,18 @@ func usableListenHost(host string) bool {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	lang := s.requestLang(r)
 	ip := s.clientIP(r)
 	if !s.limiter.allow(ip) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(loginWindow.Seconds())))
-		writeError(w, http.StatusTooManyRequests, "too many attempts; try again later")
+		writeError(w, http.StatusTooManyRequests, i18n.T(lang, "hub.err.too_many_attempts"))
 		return
 	}
 	var body struct {
 		Password string `json:"password"`
 	}
 	if err := decodeJSON(r, &body); err != nil || body.Password == "" {
-		writeError(w, http.StatusBadRequest, "password is required")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.err.password_required"))
 		return
 	}
 	// Argon2id is memory-hard (64 MiB per verification). Cap concurrent
@@ -403,12 +501,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-s.loginSem }()
 	default:
 		w.Header().Set("Retry-After", "1")
-		writeError(w, http.StatusServiceUnavailable, "server busy; try again later")
+		writeError(w, http.StatusServiceUnavailable, i18n.T(lang, "hub.err.server_busy"))
 		return
 	}
 	if !auth.VerifyPassword(s.cfg.AdminHash, body.Password) {
 		s.limiter.fail(ip)
-		writeError(w, http.StatusUnauthorized, "wrong password")
+		writeError(w, http.StatusUnauthorized, i18n.T(lang, "hub.err.wrong_password"))
 		return
 	}
 	s.limiter.succeed(ip)

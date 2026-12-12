@@ -242,6 +242,7 @@ type Envelope struct {
 	Cols      int             `json:"cols,omitempty"`
 	Rows      int             `json:"rows,omitempty"`
 	Payload   []byte          `json:"payload,omitempty"`
+	Lang      string          `json:"lang,omitempty"`
 }
 
 type TerminalClientMessage struct {

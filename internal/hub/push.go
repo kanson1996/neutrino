@@ -3,7 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"log"
 	"net/http"
 	"net/netip"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/kanson1996/neutrino/internal/auth"
 	"github.com/kanson1996/neutrino/internal/config"
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 	"github.com/kanson1996/neutrino/internal/store"
 )
@@ -129,36 +130,41 @@ func (s *Server) handlePushKey(w http.ResponseWriter, r *http.Request) {
 // an authenticated user (or a compromised account) must not be able to make
 // the hub reach loopback, private networks, or cloud metadata services.
 func validatePushEndpoint(raw string) error {
+	return validatePushEndpointLang(raw, i18n.EN)
+}
+
+func validatePushEndpointLang(raw, lang string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
-		return fmt.Errorf("invalid endpoint URL")
+		return errors.New(i18n.T(lang, "hub.push.bad_url"))
 	}
 	if u.Scheme != "https" {
-		return fmt.Errorf("push endpoint must use https")
+		return errors.New(i18n.T(lang, "hub.push.https"))
 	}
 	if u.User != nil {
-		return fmt.Errorf("push endpoint must not contain credentials")
+		return errors.New(i18n.T(lang, "hub.push.credentials"))
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if host == "" {
-		return fmt.Errorf("push endpoint has no host")
+		return errors.New(i18n.T(lang, "hub.push.no_host"))
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		ip = ip.Unmap()
 		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 			ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
-			return fmt.Errorf("push endpoint must be a public address")
+			return errors.New(i18n.T(lang, "hub.push.private"))
 		}
 		return nil
 	}
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
 		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return fmt.Errorf("push endpoint must be a public address")
+		return errors.New(i18n.T(lang, "hub.push.private"))
 	}
 	return nil
 }
 
 func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
+	lang := s.requestLang(r)
 	var body struct {
 		Endpoint string `json:"endpoint"`
 		Keys     struct {
@@ -167,10 +173,10 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 		} `json:"keys"`
 	}
 	if err := decodeJSON(r, &body); err != nil || body.Endpoint == "" || body.Keys.P256DH == "" || body.Keys.Auth == "" {
-		writeError(w, http.StatusBadRequest, "invalid subscription")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.err.invalid_subscription"))
 		return
 	}
-	if err := validatePushEndpoint(body.Endpoint); err != nil {
+	if err := validatePushEndpointLang(body.Endpoint, lang); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

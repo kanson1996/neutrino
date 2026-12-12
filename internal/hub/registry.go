@@ -230,13 +230,19 @@ func (r *Registry) keepAlive(ctx context.Context, c *nodeConn) {
 	}
 }
 
+// NodeOfflineError reports that a node has no live connection. Callers use the
+// type to localize the message for the requesting user.
+type NodeOfflineError struct{ NodeID string }
+
+func (e *NodeOfflineError) Error() string { return fmt.Sprintf("node %s is offline", e.NodeID) }
+
 func (r *Registry) Call(ctx context.Context, nodeID, method, sessionID string, params any, out any) error {
 	r.mu.Lock()
 	c := r.conns[nodeID]
 	online := r.onlineLocked(c)
 	r.mu.Unlock()
 	if !online {
-		return fmt.Errorf("node %s is offline", nodeID)
+		return &NodeOfflineError{NodeID: nodeID}
 	}
 	var raw json.RawMessage
 	if params != nil {
@@ -287,7 +293,7 @@ func (r *Registry) Send(nodeID string, env *protocol.Envelope) error {
 	online := r.onlineLocked(c)
 	r.mu.Unlock()
 	if !online {
-		return fmt.Errorf("node %s is offline", nodeID)
+		return &NodeOfflineError{NodeID: nodeID}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

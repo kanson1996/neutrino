@@ -3,6 +3,8 @@ package node
 import (
 	"strings"
 	"testing"
+
+	"github.com/kanson1996/neutrino/internal/i18n"
 )
 
 func TestHookNotificationBodyPrivacy(t *testing.T) {
@@ -18,7 +20,7 @@ func TestHookNotificationBodyPrivacy(t *testing.T) {
 	m := testNodeManager(t, claudeDir)
 
 	done := m.HandleHook(HookInput{HookEventName: "Stop", SessionID: "sess-private"})
-	if done == nil || done.Body != bodyDone {
+	if done == nil || done.Body != i18n.T(i18n.EN, "node.hook.done_body") {
 		t.Fatalf("default Stop body = %+v", done)
 	}
 	if strings.Contains(done.Body, "SECRET_CODE") {
@@ -27,7 +29,7 @@ func TestHookNotificationBodyPrivacy(t *testing.T) {
 
 	permissionMessage := "Claude needs your permission to use Bash on /home/me/private.go"
 	perm := m.HandleHook(HookInput{HookEventName: "Notification", SessionID: "sess-private", Message: permissionMessage})
-	if perm == nil || perm.Kind != "permission" || perm.Body != bodyPermission {
+	if perm == nil || perm.Kind != "permission" || perm.Body != i18n.T(i18n.EN, "node.hook.permission_body") {
 		t.Fatalf("default permission body = %+v", perm)
 	}
 	if strings.Contains(perm.Body, "Bash") || strings.Contains(perm.Body, "/home/me") {
@@ -36,7 +38,7 @@ func TestHookNotificationBodyPrivacy(t *testing.T) {
 
 	idleMessage := "Please come back when you can"
 	idle := m.HandleHook(HookInput{HookEventName: "Notification", SessionID: "sess-private", Message: idleMessage})
-	if idle == nil || idle.Kind != "idle" || idle.Body != bodyIdle {
+	if idle == nil || idle.Kind != "idle" || idle.Body != i18n.T(i18n.EN, "node.hook.idle_body") {
 		t.Fatalf("default idle body = %+v", idle)
 	}
 
@@ -54,7 +56,7 @@ func TestHookNotificationBodyPrivacy(t *testing.T) {
 
 	// Opted in, but there is no assistant text to include: keep the generic
 	// body instead of sending an empty payload.
-	if n := m.HandleHook(HookInput{HookEventName: "Stop", SessionID: "sess-empty"}); n == nil || n.Body != bodyDone {
+	if n := m.HandleHook(HookInput{HookEventName: "Stop", SessionID: "sess-empty"}); n == nil || n.Body != i18n.T(i18n.EN, "node.hook.done_body") {
 		t.Fatalf("empty-summary fallback = %+v", n)
 	}
 }

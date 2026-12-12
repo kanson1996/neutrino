@@ -387,6 +387,25 @@ func (s *Store) GetReportSettings() (ReportSettings, error) {
 	return rs, nil
 }
 
+// GetLang returns the stored UI/server language. Missing or empty values mean
+// the default, English.
+func (s *Store) GetLang() (string, error) {
+	var lang string
+	ok, err := s.get(bucketSettings, []byte("lang"), &lang)
+	if err != nil {
+		return "en", err
+	}
+	if !ok || lang == "" {
+		return "en", nil
+	}
+	return lang, nil
+}
+
+// SetLang persists the UI/server language ("en" or "zh").
+func (s *Store) SetLang(lang string) error {
+	return s.put(bucketSettings, []byte("lang"), lang)
+}
+
 func (s *Store) SaveEnrollCode(codeHash string, expiry time.Time) error {
 	now := time.Now()
 	return s.db.Update(func(tx *bolt.Tx) error {

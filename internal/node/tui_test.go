@@ -96,6 +96,7 @@ while IFS= read -r line; do
 done
 `)
 	m := fakeNodeManager(t, base, script)
+	m.SetLang("zh")
 	m.promptReadyTimeout = 400 * time.Millisecond
 	notes := make(chan *protocol.Notification, 1)
 	m.SetNotifier(func(n *protocol.Notification) { notes <- n })
@@ -166,6 +167,7 @@ echo 'unrecognized screen'
 while IFS= read -r line; do :; done
 `)
 	m := fakeNodeManager(t, base, script)
+	m.SetLang("zh")
 	m.resumeReadyTimeout = 400 * time.Millisecond
 
 	_, err := m.Resume(id)

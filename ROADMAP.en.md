@@ -15,16 +15,16 @@ English | [简体中文](ROADMAP.md)
 
 | Feature | Description | Status |
 | --- | --- | --- |
-| Bilingual Chinese/English docs | English versions of README, user guide, contributing/security/changelog, with a switcher at the top | In progress |
-| First-screen screenshots and demo | 3 screenshots + a 90-second GIF at the top of the README; repository social preview | To do |
-| One-command Docker deployment | Dockerfile + compose (hub + optional Caddy auto-HTTPS), keeping binaries and systemd as alternatives | To do |
-| v0.2.0 release | First release after the module path normalization; `go install` works; clear upgrade notes | To do |
+| Bilingual Chinese/English docs | English versions of README, user guide, contributing/security/changelog, with a switcher at the top | Done |
+| First-screen screenshots and demo | 3 screenshots + a 90-second GIF at the top of the README; repository social preview | Done |
+| One-command Docker deployment | Dockerfile + compose (hub + optional Caddy auto-HTTPS), keeping binaries and systemd as alternatives | Done |
+| v0.2.0 release | First release after the module path normalization; `go install` works; clear upgrade notes | In progress |
+| English interface | PWA, server messages, notifications, reports, CLI default to English; Chinese switchable | Done |
 
 ## P1 · Day-to-day efficiency (v0.3.x)
 
 | Feature | Description |
 | --- | --- |
-| English interface | Extract PWA strings into language resources, switch by browser language, `?lang=en` overrides |
 | Session search and filtering | Filter by project, node, status, keyword; unified search across machines |
 | Token / cost dashboard | Aggregate usage from Claude Code transcripts into tokens and estimated cost per session, per day, per machine |
 | Scheduled daily reports + AI polish | Generate automatically at 18:30 daily, polish locally with `claude -p`, keep historical versions (design.md 5.2, in Chinese) |

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kanson1996/neutrino/internal/i18n"
 )
 
 func TestCompareVersions(t *testing.T) {
@@ -184,22 +186,22 @@ func TestVerifyDownloadedRequiresChecksums(t *testing.T) {
 	defer srv.Close()
 
 	ctx := context.Background()
-	if err := verifyDownloaded(ctx, srv.Client(), "", "neu-linux-amd64", asset, ""); err == nil {
+	if err := verifyDownloaded(ctx, srv.Client(), "", "neu-linux-amd64", asset, "", "en"); err == nil {
 		t.Fatal("missing checksums.txt was accepted")
 	}
 
 	checksums = sum + "  other-asset\n"
-	if err := verifyDownloaded(ctx, srv.Client(), srv.URL, "neu-linux-amd64", asset, ""); err == nil {
+	if err := verifyDownloaded(ctx, srv.Client(), srv.URL, "neu-linux-amd64", asset, "", "en"); err == nil {
 		t.Fatal("checksums without the asset were accepted")
 	}
 
 	checksums = strings.Repeat("0", 64) + "  neu-linux-amd64\n"
-	if err := verifyDownloaded(ctx, srv.Client(), srv.URL, "neu-linux-amd64", asset, ""); err == nil {
+	if err := verifyDownloaded(ctx, srv.Client(), srv.URL, "neu-linux-amd64", asset, "", "en"); err == nil {
 		t.Fatal("wrong checksum was accepted")
 	}
 
 	checksums = sum + "  neu-linux-amd64\n"
-	if err := verifyDownloaded(ctx, srv.Client(), srv.URL, "neu-linux-amd64", asset, ""); err != nil {
+	if err := verifyDownloaded(ctx, srv.Client(), srv.URL, "neu-linux-amd64", asset, "", "en"); err != nil {
 		t.Fatalf("valid checksum rejected: %v", err)
 	}
 }
@@ -221,4 +223,31 @@ func fileSHA256(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func TestLatestErrorLanguage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+	}))
+	defer srv.Close()
+	c := NewClient("owner/repo")
+	c.APIBase = srv.URL
+	c.HTTP = srv.Client()
+	ctx := context.Background()
+
+	c.Lang = i18n.EN
+	if _, err := c.Latest(ctx); err == nil || err.Error() != i18n.T(i18n.EN, "update.no_release", c.Repo) {
+		t.Fatalf("English error = %v", err)
+	}
+	c.Lang = i18n.ZH
+	_, err := c.Latest(ctx)
+	if err == nil || !strings.Contains(err.Error(), "没有可见的 release") {
+		t.Fatalf("Chinese error = %v", err)
+	}
+	// An unset language means English, not Chinese or a raw key.
+	c.Lang = ""
+	if _, err := c.Latest(ctx); err == nil || err.Error() != i18n.T(i18n.EN, "update.no_release", c.Repo) {
+		t.Fatalf("default-language error = %v", err)
+	}
 }

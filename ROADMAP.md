@@ -15,16 +15,16 @@
 
 | 功能 | 说明 | 状态 |
 | --- | --- | --- |
-| 中英文双语文档 | README、用户手册、贡献/安全/变更记录提供英文版，顶部可切换 | 进行中 |
-| 首屏截图与演示 | README 顶部 3 张截图 + 90 秒 GIF；仓库 Social preview | 待做 |
-| Docker 一键部署 | Dockerfile + compose（hub + 可选 Caddy 自动 HTTPS），保留二进制和 systemd 方式 | 待做 |
-| v0.2.0 发版 | 模块路径规范化后的首个版本，`go install` 生效，写清升级说明 | 待做 |
+| 中英文双语文档 | README、用户手册、贡献/安全/变更记录提供英文版，顶部可切换 | 完成 |
+| 首屏截图与演示 | README 顶部 3 张截图 + 90 秒 GIF；仓库 Social preview | 完成 |
+| Docker 一键部署 | Dockerfile + compose（hub + 可选 Caddy 自动 HTTPS），保留二进制和 systemd 方式 | 完成 |
+| v0.2.0 发版 | 模块路径规范化后的首个版本，`go install` 生效，写清升级说明 | 进行中 |
+| 英文界面 | PWA、服务端消息、通知、日报和 CLI 默认英文，中文可切换 | 完成 |
 
 ## P1 · 日常使用效率（v0.3.x）
 
 | 功能 | 说明 |
 | --- | --- |
-| 英文界面 | PWA 文案抽成语言资源，按浏览器语言切换，`?lang=en` 可覆盖 |
 | 会话搜索与筛选 | 按项目、节点、状态、关键词过滤；跨机器统一搜索 |
 | Token / 费用看板 | 从 Claude Code transcript 的 usage 汇总每次会话、每天、每台机器的 token 与估算费用 |
 | 定时日报 + AI 润色 | 每日 18:30 自动生成，`claude -p` 本地润色，保留历史版本（design.md 5.2） |

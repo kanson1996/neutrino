@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 	"github.com/kanson1996/neutrino/internal/transcript"
 )
@@ -18,7 +19,7 @@ import (
 // Digest facts collection used to parse every transcript from scratch and run
 // two git commands per session serially. The budget bounds the whole node call
 // so one huge day cannot outlive the hub's facts timeout; anything cut off is
-// reported as "事实不完整" rather than silently omitted.
+// reported as incomplete facts rather than silently omitted.
 var (
 	digestGitBin     = "git"
 	digestGitWorkers = 4
@@ -31,7 +32,7 @@ func (m *Manager) Digest(ctx context.Context, p protocol.DigestParams) (protocol
 	if err != nil {
 		return protocol.DigestResult{}, err
 	}
-	metas, err := transcript.ScanSessions(m.cfg.ClaudeDir)
+	metas, err := transcript.ScanSessionsLang(m.cfg.ClaudeDir, m.Lang())
 	if err != nil {
 		return protocol.DigestResult{}, err
 	}
@@ -58,12 +59,12 @@ func (m *Manager) Digest(ctx context.Context, p protocol.DigestParams) (protocol
 	for i, meta := range matched {
 		if bctx.Err() != nil {
 			res.Warnings = append(res.Warnings,
-				fmt.Sprintf("事实不完整：采集超时，%d 个会话未处理", len(matched)-i))
+				i18n.T(m.Lang(), "node.digest.timeout", len(matched)-i))
 			break
 		}
 		sess, err := m.transcripts.Session(meta.Path)
 		if err != nil {
-			res.Warnings = append(res.Warnings, "无法读取会话 "+meta.ID+"："+err.Error())
+			res.Warnings = append(res.Warnings, i18n.T(m.Lang(), "node.digest.read_failed", meta.ID, err))
 			continue
 		}
 		sessions = append(sessions, sess)
@@ -108,7 +109,7 @@ func (m *Manager) Digest(ctx context.Context, p protocol.DigestParams) (protocol
 			if label == "" {
 				label = d.SessionID
 			}
-			res.Warnings = append(res.Warnings, "事实不完整："+label+" 的 git 信息采集超时")
+			res.Warnings = append(res.Warnings, i18n.T(m.Lang(), "node.digest.git_timeout", label))
 		}
 		if len(d.UserPrompts) == 0 && len(d.Summaries) == 0 && len(d.Tools) == 0 && len(d.GitLog) == 0 {
 			continue

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 	"github.com/kanson1996/neutrino/internal/store"
 )
@@ -105,22 +106,24 @@ func (s *Server) sessionsForNode(ctx context.Context, nodeID string) ([]protocol
 }
 
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
+	lang := s.requestLang(r)
 	nodeID := r.URL.Query().Get("node")
 	if nodeID == "" {
-		writeError(w, http.StatusBadRequest, "node is required")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.err.node_required"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	sessions, err := s.sessionsForNode(ctx, nodeID)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, http.StatusBadGateway, nodeError(lang, err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
 }
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
+	lang := s.requestLang(r)
 	var body struct {
 		Node           string `json:"node"`
 		Cwd            string `json:"cwd"`
@@ -130,11 +133,11 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		Prompt         string `json:"prompt"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.err.invalid_request"))
 		return
 	}
 	if body.Node == "" || body.Cwd == "" {
-		writeError(w, http.StatusBadRequest, "node and cwd are required")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.err.node_and_cwd_required"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
@@ -145,7 +148,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		PermissionMode: body.PermissionMode, Prompt: body.Prompt,
 	}, &info)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, http.StatusBadGateway, nodeError(lang, err))
 		return
 	}
 	info.NodeID = body.Node
@@ -155,6 +158,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	nodeID, id := r.PathValue("node"), r.PathValue("id")
+	lang := s.requestLang(r)
 	// The node waits up to 30s for Claude's TUI so it can report a trust
 	// dialog/timeout to the UI instead of typing into the dialog. Leave room
 	// for that wait plus the RPC round-trip.
@@ -163,7 +167,7 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	var info protocol.SessionInfo
 	err := s.reg.Call(ctx, nodeID, protocol.MethodResumeSession, "", map[string]string{"session_id": id}, &info)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, http.StatusBadGateway, nodeError(lang, err))
 		return
 	}
 	info.NodeID = nodeID
@@ -173,6 +177,7 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	nodeID, id := r.PathValue("node"), r.PathValue("id")
+	lang := s.requestLang(r)
 	limit := 200
 	if v := r.URL.Query().Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 2000 {
@@ -184,7 +189,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	var messages []protocol.Message
 	err := s.reg.Call(ctx, nodeID, protocol.MethodMessages, id, protocol.MessagesParams{Limit: limit}, &messages)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, http.StatusBadGateway, nodeError(lang, err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": messages})
@@ -192,16 +197,17 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleInput(w http.ResponseWriter, r *http.Request) {
 	nodeID, id := r.PathValue("node"), r.PathValue("id")
+	lang := s.requestLang(r)
 	var p protocol.InputParams
 	if err := decodeJSON(r, &p); err != nil || p.Text == "" {
-		writeError(w, http.StatusBadRequest, "text is required")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.err.text_required"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	var out map[string]bool
 	if err := s.reg.Call(ctx, nodeID, protocol.MethodInput, id, p, &out); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, http.StatusBadGateway, nodeError(lang, err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -209,16 +215,17 @@ func (s *Server) handleInput(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleKeys(w http.ResponseWriter, r *http.Request) {
 	nodeID, id := r.PathValue("node"), r.PathValue("id")
+	lang := s.requestLang(r)
 	var p protocol.KeyParams
 	if err := decodeJSON(r, &p); err != nil || p.Key == "" {
-		writeError(w, http.StatusBadRequest, "key is required")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.err.key_required"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	var out map[string]bool
 	if err := s.reg.Call(ctx, nodeID, protocol.MethodKey, id, p, &out); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, http.StatusBadGateway, nodeError(lang, err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -226,11 +233,12 @@ func (s *Server) handleKeys(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	nodeID, id := r.PathValue("node"), r.PathValue("id")
+	lang := s.requestLang(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	var out map[string]bool
 	if err := s.reg.Call(ctx, nodeID, protocol.MethodStop, id, nil, &out); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, http.StatusBadGateway, nodeError(lang, err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -238,11 +246,12 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePane(w http.ResponseWriter, r *http.Request) {
 	nodeID, id := r.PathValue("node"), r.PathValue("id")
+	lang := s.requestLang(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	var pane protocol.PaneResult
 	if err := s.reg.Call(ctx, nodeID, protocol.MethodPane, id, nil, &pane); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, http.StatusBadGateway, nodeError(lang, err))
 		return
 	}
 	writeJSON(w, http.StatusOK, pane)

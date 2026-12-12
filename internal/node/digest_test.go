@@ -144,6 +144,7 @@ func TestDigestWarnsWhenBudgetExpires(t *testing.T) {
 		setTranscriptTime(t, path, time.Date(2026, 12, 5, 10, 0, 1, 0, time.UTC))
 	}
 	m := digestTestManager(t, base, claudeDir, gitBin)
+	m.SetLang("zh")
 	digestBudget = 300 * time.Millisecond
 
 	res, err := m.Digest(context.Background(), digestParamsForTest())

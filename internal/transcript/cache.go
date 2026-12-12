@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
@@ -27,10 +28,12 @@ type Cache struct {
 	entries map[string]*cacheEntry
 	max     int
 	tick    uint64
+	lang    string
 }
 
 type cacheEntry struct {
 	mu      sync.Mutex
+	lang    string
 	sess    *Session
 	state   *parseState
 	info    os.FileInfo
@@ -50,7 +53,19 @@ func NewCache(max int) *Cache {
 	if max <= 0 {
 		max = defaultCacheEntries
 	}
-	return &Cache{entries: map[string]*cacheEntry{}, max: max}
+	return &Cache{entries: map[string]*cacheEntry{}, max: max, lang: i18n.EN}
+}
+
+// SetLang changes the language used for fallback session titles. Cached entries
+// update their fallback title on the next read.
+func (c *Cache) SetLang(lang string) {
+	l := i18n.Normalize(lang)
+	if l == "" {
+		l = i18n.EN
+	}
+	c.mu.Lock()
+	c.lang = l
+	c.mu.Unlock()
 }
 
 func (c *Cache) get(path string) (*cacheEntry, error) {
@@ -63,9 +78,13 @@ func (c *Cache) get(path string) (*cacheEntry, error) {
 	c.tick++
 	e.lastUsed = c.tick
 	c.evictLocked()
+	lang := c.lang
+	if lang == "" {
+		lang = i18n.EN
+	}
 	c.mu.Unlock()
 
-	if err := e.refresh(path); err != nil {
+	if err := e.refresh(path, lang); err != nil {
 		c.mu.Lock()
 		if c.entries[path] == e {
 			delete(c.entries, path)
@@ -140,9 +159,10 @@ func (c *Cache) LastAssistantText(path string) (string, error) {
 	return "", nil
 }
 
-func (e *cacheEntry) refresh(path string) error {
+func (e *cacheEntry) refresh(path, lang string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.setLangLocked(lang)
 
 	f, err := os.Open(path)
 	if err != nil {
@@ -155,7 +175,7 @@ func (e *cacheEntry) refresh(path string) error {
 	}
 
 	full := func() error {
-		sess, state, offset, err := parseAll(f, st, path)
+		sess, state, offset, err := parseAll(f, st, path, lang)
 		if err != nil {
 			return err
 		}
@@ -204,7 +224,7 @@ func (e *cacheEntry) refresh(path string) error {
 		return err
 	}
 	e.offset += consumed
-	e.sess.finalize(e.state)
+	e.sess.finalize(e.state, lang)
 	e.info = st
 	e.size = st.Size()
 	e.mtime = st.ModTime()
@@ -212,6 +232,23 @@ func (e *cacheEntry) refresh(path string) error {
 		e.setTail(f, e.offset)
 	}
 	return nil
+}
+
+// setLangLocked regenerates a fallback title after the language changes,
+// without reparsing the transcript.
+func (e *cacheEntry) setLangLocked(lang string) {
+	lang = i18n.Normalize(lang)
+	if lang == "" {
+		lang = i18n.EN
+	}
+	if e.lang == lang {
+		return
+	}
+	e.lang = lang
+	if e.sess != nil && e.state != nil && e.state.titleFallback {
+		e.sess.Meta.Title = ""
+		e.sess.finalize(e.state, lang)
+	}
 }
 
 func (e *cacheEntry) setHead(f *os.File, size int64) {

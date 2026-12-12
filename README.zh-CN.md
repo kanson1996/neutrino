@@ -11,12 +11,24 @@
 
 neutrino 是一个自托管的单用户控制面：一台 hub 管理多台机器上的原生 Claude Code 会话。手机或电脑打开同一个 PWA，就能继续会话、看终端、处理权限确认、收通知、生成跨机器日报。
 
+![neutrino：所有机器上的 Claude Code 会话，一处管理](docs/assets/home.png)
+
 - **原生**：会话就是 Claude Code 自己的 session，在 neutrino 里创建的会话，SSH 到机器上 `claude --resume` 一定能看到。
 - **零同步**：transcript、代码、产物都留在原机器，hub 只缓存元数据。
 - **可逃逸**：底层是 tmux；hub 或 node 挂了，`ssh + tmux attach` 仍能继续干活。
 - **单二进制**：一个 `neu` 同时是 hub、node 和 CLI；bbolt KV、通知、前端资源都嵌在里面。
 
 想先知道「为什么做这个」，见 [background.md](background.md)。设计文档见 [design.md](design.md)，面向用户的使用说明见 [USER_GUIDE.md](USER_GUIDE.md)，依赖明细见 [DEPENDENCIES.md](DEPENDENCIES.md)。
+
+## 在手机上接管
+
+claude 马上要在工作站上执行 `git push`，你不在桌前。neutrino 把权限确认推到手机上：在手机上批准，看着同一个终端继续干活，结束后直接回话——一切都在会话真正运行的机器上完成。
+
+![在手机上批准 Claude Code 的权限确认](docs/assets/takeover.gif)
+
+| 跨机器的会话列表 | 会话详情 |
+| --- | --- |
+| ![跨机器的会话列表](docs/assets/sessions.png) | ![带权限确认的会话详情](docs/assets/session.png) |
 
 ## 为什么是 neutrino
 
@@ -94,6 +106,12 @@ sha256sum -c checksums.txt --ignore-missing   # macOS 用 shasum -a 256 -c check
 ```
 
 下载到的就是一个 `neu` 可执行文件（hub、node、CLI 是同一个二进制）。可以 `mv neu-darwin-arm64 neu` 后放进 `PATH`，也可以直接用绝对路径调用。之后按 [快速开始（本机）](#快速开始本机) 里的 `hub init` / `hub serve` / `node join` 步骤操作；把 hub 部署到服务器见 [部署到服务器](#部署到服务器)，升级见 [发版与升级](#发版与升级)。
+
+也可以用 Go 1.26.12+ 安装：
+
+```bash
+go install github.com/kanson1996/neutrino/cmd/neu@v0.2.0
+```
 
 > Windows 暂不支持：没有 Windows 预编译二进制，node 也只在 Linux / macOS 上验证过。
 
@@ -276,6 +294,8 @@ neu version
 
 hub 配置包含 Argon2id 管理员哈希、cookie secret、VAPID 密钥；node 配置包含 node token 和 hook token。文件权限 0600。
 
+服务端与通知语言跟随 Web UI 中选择的语言（多设备以最近一次选择为准）。CLI 语言依次读取 `NEUTRINO_LANG`、`LC_ALL`/`LC_MESSAGES`/`LANG`，默认英文。
+
 ## 通知
 
 - Web Push：在「我的 → 推送通知」启用；iOS 需 16.4+ 且把 PWA 添加到主屏幕。
@@ -358,8 +378,6 @@ scripts/                  构建与图标脚本
 - 结构化审计、设备管理页、产物预览尚未实现。
 - `install.sh` 默认下载 hub 当前平台二进制；跨架构请用 `make dist` 并提供对应文件。
 - Windows node 未支持；Linux 和 macOS 可用。
-- Web UI 目前只有中文；英文界面在[路线图](ROADMAP.md)中。
-- Go module 路径已改为 `github.com/kanson1996/neutrino`；已发布的 v0.1.x 仍是旧路径，`go install` 要等下一个版本（v0.2.0）。当前请用 [Releases 的预编译二进制](#下载安装) 或从源码构建（`make build`）。
 
 ## 文档
 
