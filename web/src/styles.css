@@ -301,6 +301,12 @@ pre, code, kbd { font-family: var(--mono); }
 .approval-title { display: flex; align-items: center; gap: 7px; color: var(--warn); font-weight: 650; font-size: 13px; }
 .approval-body { margin-top: 6px; color: var(--text); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .approval-options { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px; }
+.approval-options .btn {
+  white-space: normal;
+  text-align: left;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .approval-pane { margin-top: 10px; max-height: 180px; overflow: auto; padding: 9px; border-radius: 8px; background: #080c0d; border: 1px solid var(--line); color: var(--muted); font-family: var(--mono); font-size: 11px; white-space: pre-wrap; }
 
 .messages { padding: 16px 0 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
@@ -572,7 +578,7 @@ pre, code, kbd { font-family: var(--mono); }
   .node-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .session-page { max-width: 860px; margin: 0 auto; }
   .messages { padding-top: 20px; }
-  .composer-wrap { bottom: 0; }
+  .composer-wrap { bottom: calc(78px + env(safe-area-inset-bottom)); }
   .tabbar { bottom: 14px; width: min(560px, calc(100% - 40px)); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
 }
 

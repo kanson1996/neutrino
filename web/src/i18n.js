@@ -87,7 +87,7 @@ export const messages = {
     "session.terminalCollapse": "Collapse",
     "session.terminalHint": "Full tmux terminal; Esc / arrow keys / number keys all work.",
     "session.messagesError": "Failed to load messages: {error} (the node may be offline; refresh later or SSH in directly)",
-    "session.composer.waitingPlaceholder": "Waiting for confirmation — handle the options above first",
+    "session.composer.waitingPlaceholder": "Waiting for confirmation…",
     "session.composer.placeholder": "Type a message…",
     "session.composer.noTranscriptPlaceholder": "This session has no transcript and cannot be resumed",
     "session.composer.endedPlaceholder": "Session ended — tap Resume to continue",
