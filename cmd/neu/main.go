@@ -384,6 +384,9 @@ func nodeJoin(args []string) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// Enrollment is unauthenticated, so the hub has no Web UI language to
+	// follow; tell it which language this CLI is running in.
+	req.Header.Set("Accept-Language", i18n.FromEnv())
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

@@ -92,7 +92,7 @@ var enMessages = map[string]string{
 	"node.session.terminal_not_ready":        "Terminal not ready: handle the trust dialog in the terminal, or wait for Claude to finish starting and retry",
 	"node.session.exited_immediately":        "Claude exited immediately after starting, so the initial message could not be sent",
 	"node.session.exited_immediately_resume": "Claude exited immediately after starting, so the session could not be resumed",
-	"node.session.no_transcript":             "session %s has no transcript and cannot be resumed (it may have exited during its last start)",
+	"node.session.no_transcript":             "Session %s has no transcript and cannot be resumed (it may have exited during its last start)",
 	"node.session.restore_failed":            "failed to restore transcript %s: %v",
 	"node.session.tmux_conflict":             "tmux session name conflict; cannot create a terminal for session %s",
 	"node.digest.timeout":                    "Incomplete facts: collection timed out; %d sessions were not processed",

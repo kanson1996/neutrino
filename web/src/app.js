@@ -1332,7 +1332,8 @@ const FORMS = {
     const error = document.getElementById("login-error");
     try {
       const res = await fetch("/api/login", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept-Language": locale() },
         body: JSON.stringify({ password: form.password.value }),
       });
       const data = await res.json().catch(() => ({}));
