@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 )
 
@@ -35,7 +36,7 @@ const (
 func (m *Manager) Report(p protocol.ReportParams) (protocol.ReportResult, error) {
 	prompt := strings.TrimSpace(p.Prompt)
 	if prompt == "" {
-		return protocol.ReportResult{}, fmt.Errorf("报告提示词为空")
+		return protocol.ReportResult{}, fmt.Errorf("%s", i18n.T(m.Lang(), "node.report.prompt_empty"))
 	}
 	timeout := defaultReportTimeout
 	if p.TimeoutSec > 0 {
@@ -63,18 +64,18 @@ func (m *Manager) Report(p protocol.ReportParams) (protocol.ReportResult, error)
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		return protocol.ReportResult{}, fmt.Errorf("Claude 生成超时（%s）", timeout)
+		return protocol.ReportResult{}, fmt.Errorf("%s", i18n.T(m.Lang(), "node.report.timeout", timeout))
 	}
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
 		}
-		return protocol.ReportResult{}, fmt.Errorf("claude 执行失败：%s", tailText(msg, 600))
+		return protocol.ReportResult{}, fmt.Errorf("%s", i18n.T(m.Lang(), "node.report.failed", tailText(msg, 600)))
 	}
 	md := strings.TrimSpace(stdout.String())
 	if md == "" {
-		return protocol.ReportResult{}, fmt.Errorf("claude 没有返回内容")
+		return protocol.ReportResult{}, fmt.Errorf("%s", i18n.T(m.Lang(), "node.report.empty"))
 	}
 	return protocol.ReportResult{
 		Markdown: md, NodeID: m.cfg.NodeID, NodeName: m.cfg.Name, Model: p.Model,

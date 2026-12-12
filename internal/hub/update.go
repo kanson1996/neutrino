@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 	"github.com/kanson1996/neutrino/internal/update"
 )
@@ -50,8 +51,10 @@ func (u *updateState) prunePushedLocked(now time.Time) {
 }
 
 // status returns the cached release status, refreshing it at most every
-// updateCacheTTL (or immediately when force is set).
-func (u *updateState) status(ctx context.Context, force bool) (update.Status, error) {
+// updateCacheTTL (or immediately when force is set). lang is the stored server
+// language: the cached error string follows it so all viewers see a consistent
+// language regardless of which request triggered the check.
+func (u *updateState) status(ctx context.Context, force bool, lang string) (update.Status, error) {
 	// Hold the lock across the network call: a self-hosted hub may see many
 	// node heartbeats and must not stampede the GitHub API.
 	u.mu.Lock()
@@ -64,6 +67,7 @@ func (u *updateState) status(ctx context.Context, force bool) (update.Status, er
 	}
 
 	client := update.NewClient("")
+	client.Lang = lang
 	st, err := client.Check(ctx, protocol.Version, protocol.Commit, runtime.GOOS, runtime.GOARCH)
 	if st.CheckedAt.IsZero() {
 		st = update.Status{Current: protocol.Version, Commit: protocol.Commit, CheckedAt: time.Now()}
@@ -133,7 +137,7 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("refresh") == "1"
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	st, err := s.updates.status(ctx, force)
+	st, err := s.updates.status(ctx, force, s.Lang())
 	records, _ := s.st.ListNodes()
 	nodes := make([]nodeUpdate, 0, len(records))
 	for _, rec := range records {
@@ -153,34 +157,36 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	lang := s.requestLang(r)
 	var body struct {
 		Force bool `json:"force"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.err.invalid_request"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	st, err := s.updates.status(ctx, true)
+	st, err := s.updates.status(ctx, true, s.Lang())
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	if update.IsDev(st.Current) && !body.Force {
-		writeError(w, http.StatusBadRequest, "当前是开发构建（"+st.Current+"），不自动覆盖；确实要升级请使用 force")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.update.dev_build", st.Current))
 		return
 	}
 	if !st.Available && !body.Force {
-		writeError(w, http.StatusBadRequest, "已经是最新版本 "+update.DisplayVersion(st.Latest))
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.update.up_to_date", update.DisplayVersion(st.Latest)))
 		return
 	}
 	client := update.NewClient("")
+	client.Lang = lang
 	uctx, ucancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer ucancel()
 	done, err := client.SelfUpdate(uctx, protocol.Version, protocol.Commit, body.Force)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "升级失败："+err.Error())
+		writeError(w, http.StatusBadGateway, i18n.T(lang, "hub.update.failed", err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -195,47 +201,48 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
+	lang := s.requestLang(r)
 	var body struct {
 		Force bool `json:"force"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.err.invalid_request"))
 		return
 	}
 	nodeID := r.PathValue("id")
 	rec, err := s.st.GetNode(nodeID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "unknown node")
+		writeError(w, http.StatusNotFound, i18n.T(lang, "hub.err.unknown_node"))
 		return
 	}
 	if !s.reg.Online(nodeID) {
-		writeError(w, http.StatusBadGateway, rec.Name+" 离线，无法升级")
+		writeError(w, http.StatusBadGateway, i18n.T(lang, "hub.update.node_offline", rec.Name))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	st, err := s.updates.status(ctx, false)
+	st, err := s.updates.status(ctx, false, s.Lang())
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	if update.IsDev(st.Latest) {
-		writeError(w, http.StatusBadRequest, "还没有可用的正式版本")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.update.no_release"))
 		return
 	}
 	if !update.Newer(st.Latest, rec.Version) && !body.Force {
-		writeError(w, http.StatusBadRequest, rec.Name+" 已经是最新版本 "+update.DisplayVersion(rec.Version))
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.update.node_up_to_date", rec.Name, update.DisplayVersion(rec.Version)))
 		return
 	}
 	if !s.carriesBinary(rec.OS, rec.Arch) {
-		writeError(w, http.StatusBadRequest, "hub 没有内置 "+rec.OS+"/"+rec.Arch+" 的二进制，请在构建机执行 make dist 并放到 hub 数据目录的 dist/ 后重试")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.update.no_binary", rec.OS, rec.Arch))
 		return
 	}
 	var res protocol.UpgradeResult
 	callCtx, ccancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer ccancel()
 	if err := s.reg.Call(callCtx, nodeID, protocol.MethodUpgrade, "", protocol.UpgradeParams{Version: st.Latest}, &res); err != nil {
-		writeError(w, http.StatusBadGateway, rec.Name+" 升级失败："+err.Error())
+		writeError(w, http.StatusBadGateway, i18n.T(lang, "hub.update.node_failed", rec.Name, nodeError(lang, err)))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node": rec.Name, "version": update.DisplayVersion(st.Latest)})
@@ -248,7 +255,7 @@ func (s *Server) pushNodeUpdate(nodeID string, hello protocol.NodeHello) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	st, err := s.updates.status(ctx, false)
+	st, err := s.updates.status(ctx, false, s.Lang())
 	if err != nil || update.IsDev(st.Latest) || !update.Newer(st.Latest, hello.Version) {
 		return
 	}
@@ -282,7 +289,7 @@ func (s *Server) updateLoop(ctx context.Context) {
 			return
 		case <-timer.C:
 			cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-			if _, err := s.updates.status(cctx, true); err != nil {
+			if _, err := s.updates.status(cctx, true, s.Lang()); err != nil {
 				log.Printf("update check: %v", err)
 			}
 			cancel()

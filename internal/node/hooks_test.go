@@ -77,6 +77,7 @@ func TestHandleHookNotification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.SetLang("zh")
 	note := m.HandleHook(HookInput{
 		HookEventName: "Notification", SessionID: "s1",
 		Message: "Claude needs your permission to use Bash",

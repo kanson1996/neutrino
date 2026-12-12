@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/kanson1996/neutrino/internal/auth"
+	"github.com/kanson1996/neutrino/internal/i18n"
 	"github.com/kanson1996/neutrino/internal/protocol"
 	"github.com/kanson1996/neutrino/internal/store"
 )
@@ -37,15 +38,16 @@ func (s *Server) handleEnrollCode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
+	lang := s.requestLang(r)
 	ip := s.clientIP(r)
 	if !s.enrollLimiter.allow(ip) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(enrollWindow.Seconds())))
-		writeError(w, http.StatusTooManyRequests, "too many enrollment attempts; try again later")
+		writeError(w, http.StatusTooManyRequests, i18n.T(lang, "hub.err.too_many_enroll"))
 		return
 	}
 	var req protocol.EnrollRequest
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request")
+		writeError(w, http.StatusBadRequest, i18n.T(lang, "hub.err.invalid_request"))
 		return
 	}
 	code := strings.ToUpper(strings.TrimSpace(req.Code))
@@ -58,7 +60,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		s.enrollLimiter.fail(ip)
 		// Never log the attempted code: it is a credential.
 		log.Printf("enroll: rejected invalid or expired code from %s", ip)
-		writeError(w, http.StatusUnauthorized, "enrollment code is invalid or expired")
+		writeError(w, http.StatusUnauthorized, i18n.T(lang, "hub.err.enroll_invalid"))
 		return
 	}
 	s.enrollLimiter.succeed(ip)
@@ -182,6 +184,10 @@ func (s *Server) handleNodeHello(nodeID string, hello protocol.NodeHello) {
 	if hello.AutoUpdate {
 		go s.pushNodeUpdate(nodeID, hello)
 	}
+	// Hello arrives again after every reconnect and, as a heartbeat, every 15s.
+	// Re-sending the language here means a node that missed a broadcast (or
+	// reconnected after one) converges without extra state on the hub.
+	_ = s.reg.Send(nodeID, &protocol.Envelope{Type: "lang", Lang: s.Lang()})
 }
 
 func (s *Server) handleNodeEvent(nodeID string, env *protocol.Envelope) {
