@@ -351,14 +351,48 @@ pre, code, kbd { font-family: var(--mono); }
   min-width: 0;
   background: #0d1415;
 }
-.tool-head { display: flex; align-items: center; gap: 7px; padding: 8px 10px; background: var(--panel-2); font-size: 12px; min-width: 0; }
+.tool-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  font-size: 12px;
+  min-width: 0;
+  cursor: pointer;
+  list-style: none;
+}
+.tool-head::-webkit-details-marker { display: none; }
+.tool-head::before {
+  content: "▸";
+  color: var(--muted-2);
+  flex: none;
+  transition: transform 120ms ease;
+}
+.tool-card[open] > .tool-head::before { transform: rotate(90deg); }
 .tool-name { font-family: var(--mono); color: var(--accent); flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-args { flex: 1; min-width: 0; color: var(--muted); font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-body { padding: 9px 10px; border-top: 1px solid var(--line); min-width: 0; }
 .tool-body pre { margin: 0; max-height: 260px; max-width: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; line-height: 1.5; color: var(--muted); }
 .tool-result { margin: 6px 0; padding: 8px 10px; border-left: 2px solid var(--line); background: rgba(255,255,255,0.015); border-radius: 0 7px 7px 0; min-width: 0; max-width: 100%; }
 .tool-result.error { border-left-color: var(--danger); background: var(--danger-soft); }
-.tool-result-label { color: var(--muted-2); font-size: 10px; letter-spacing: 0.4px; margin-bottom: 3px; }
+.tool-result-label {
+  color: var(--muted-2);
+  font-size: 10px;
+  letter-spacing: 0.4px;
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+}
+.tool-result-label::-webkit-details-marker { display: none; }
+.tool-result-label::before {
+  content: "▸";
+  margin-right: 6px;
+  transition: transform 120ms ease;
+}
+.tool-result[open] > .tool-result-label::before { transform: rotate(90deg); }
+.tool-result[open] > pre { margin-top: 3px; }
 .tool-result pre { margin: 0; max-height: 220px; max-width: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 11px; color: var(--muted); }
 
 .composer-wrap {
