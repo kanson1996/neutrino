@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - The interface defaults to English. Existing Chinese users can switch in Settings → Language or open the hub with `?lang=zh`; the hub stores the choice and uses it for notifications and node messages.
 - Notification bodies no longer contain transcript text by default; opt in with `notify_include_summary` in `node.json`.
 - The canonical module path is `github.com/kanson1996/neutrino`.
+- Session pages open at the latest message, follow new output only while you are near the bottom, and collapse tool calls and tool output into one-line expandable rows.
 
 ### Fixed
 

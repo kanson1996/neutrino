@@ -24,6 +24,7 @@
 - 界面默认英文。原有中文用户可在「设置 → 语言」切换，或用 `?lang=zh` 打开 hub；hub 会保存该选择，并用于通知与 node 消息。
 - 通知正文默认不再包含 transcript 文本；可在 `node.json` 里设置 `notify_include_summary` 开启。
 - 规范模块路径为 `github.com/kanson1996/neutrino`。
+- 会话页打开后直接定位到最新消息；只有停在底部附近时才跟随新输出；工具调用和工具输出默认折叠成一行，点击展开。
 
 ### 修复
 
